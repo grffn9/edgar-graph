@@ -12,6 +12,12 @@ wheels/
 # Tool caches
 .pytest_cache/
 .ruff_cache/
+.mypy_cache/
+
+# OS and editor files
+.DS_Store
+.idea/
+.vscode/
 
 # Downloaded SEC data, the SQLite graph and the exported site (all rebuildable)
 data/

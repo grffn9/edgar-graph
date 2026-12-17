@@ -1,37 +1,30 @@
 # edgar-graph
 
-Turns SEC insider filings into a public knowledge graph: which people and funds are insiders at which US public companies, what they reported buying, selling, being granted or giving away, and which companies are tied together through shared directors. It builds one SQLite file from the SEC's bulk data and exports a static website anyone can browse, with every transaction linked to its filing on sec.gov.
+[![CI](https://github.com/grffn9/edgar-graph/actions/workflows/ci.yml/badge.svg)](https://github.com/grffn9/edgar-graph/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-blue.svg)
 
-Version 1 covers Forms 3, 4 and 5 (every director, officer and 10% owner), loaded from the SEC's quarterly [insider transactions data sets](https://www.sec.gov/data-research/sec-markets-data/insider-transactions-data-sets). [docs/roadmap.md](docs/roadmap.md) covers what comes next: ownership filings, private fundraising, corporate events and links to public officials.
+Turns SEC insider filings (Forms 3, 4 and 5) into a knowledge graph of who is an insider at which US public company, what they reported buying, selling, being granted or giving away, and which companies are tied together through shared directors. It builds one SQLite file from the SEC's bulk data and exports a static website anyone can browse, with every transaction linked to its filing on sec.gov.
 
-## Install
+## What's in the graph
 
-Needs [uv](https://docs.astral.sh/uv/), which installs Python 3.12 if you don't have it.
+Nodes are companies, people and organizations (funds, trusts, holding companies), each keyed by its SEC CIK. Edges are insider roles (director, officer, 10% owner, other, with title and first and last filing date) and reported transactions. Board interlocks, two companies that share an insider, are derived from those edges.
 
-```bash
-git clone <repo-url> edgar-graph
-cd edgar-graph
-uv sync
-```
+One quarter of data (2026q3, a single download of about 10 MB) gives:
 
-The SEC asks every automated client to identify itself with a name and contact email. Copy `.env.example` to `.env` and fill it in (`.env` is gitignored), or set the variable in your shell:
+| | Count |
+|---|---:|
+| Filings | 38,152 |
+| Insider reports | 41,346 |
+| Transactions | 79,090 |
+| Companies | 4,716 |
+| People | 22,122 |
+| Funds and other organizations | 1,598 |
+| Insider links (person or fund to company) | 26,133 |
 
-```bash
-EDGAR_USER_AGENT="Jane Doe jane@example.com"
-```
+Exported as a site, that quarter is 28,443 files (123.4 MB).
 
-## Use
-
-Load a quarter. Each one is a single download of about 10 MB, and the data sets go back to 2006q1:
-
-```console
-$ uv run edgar-graph ingest 2026q3
-Downloading 2026q3 from sec.gov ...
-Loaded 2026q3: 38,152 filings, 41,346 insider reports, 79,090 transactions
-Graph: 4,716 companies, 22,122 people, 1,598 funds and other organizations, 26,133 insider links (data/edgar-graph.db)
-```
-
-Look up a company, person or fund by ticker, CIK or name:
+An example of what you can see. Apple's page lists its insiders and their roles, the companies it is connected to through them (NIKE through Timothy D Cook, Emerson Electric through Jennifer Newstead), and each transaction with its accession number:
 
 ```console
 $ uv run edgar-graph show AAPL
@@ -53,7 +46,41 @@ Transactions (10 most recent of 23)
   ...
 ```
 
+The site adds search, a page for every company, person and fund (a connections map, roles, and every transaction with its sec.gov link), a home page with the largest purchases and sales and the directors on the most boards, and an About page that explains the method and every transaction code.
+
+Version 1 covers Forms 3, 4 and 5, loaded from the SEC's quarterly [insider transactions data sets](https://www.sec.gov/data-research/sec-markets-data/insider-transactions-data-sets), which go back to 2006q1. [docs/roadmap.md](docs/roadmap.md) covers what comes next: ownership filings (13D/13G, 13F), private fundraising (Form D), corporate events (8-K) and links to public officials.
+
+## Install
+
+Needs [uv](https://docs.astral.sh/uv/), which installs Python 3.12 if you don't have it. There are no runtime dependencies outside the standard library.
+
 ```bash
+git clone https://github.com/grffn9/edgar-graph.git
+cd edgar-graph
+uv sync
+```
+
+The SEC asks every automated client to identify itself with a name and contact email. Copy `.env.example` to `.env` and fill it in (`.env` is gitignored), or set the variable in your shell:
+
+```bash
+EDGAR_USER_AGENT="Jane Doe jane@example.com"
+```
+
+## Use
+
+Load a quarter (or several, such as `2026q2 2026q3`):
+
+```console
+$ uv run edgar-graph ingest 2026q3
+Downloading 2026q3 from sec.gov ...
+Loaded 2026q3: 38,152 filings, 41,346 insider reports, 79,090 transactions
+Graph: 4,716 companies, 22,122 people, 1,598 funds and other organizations, 26,133 insider links (data/edgar-graph.db)
+```
+
+Look up a company, person or fund by ticker, CIK or name:
+
+```bash
+uv run edgar-graph show AAPL        # roles, connected companies and recent transactions
 uv run edgar-graph search "cook"    # find by any part of a name or ticker
 uv run edgar-graph stats            # what's loaded
 ```
@@ -66,8 +93,6 @@ Wrote 28,443 files (123.4 MB) to public
 $ uv run edgar-graph serve public
 Serving public at http://127.0.0.1:8000/  (Ctrl+C to stop)
 ```
-
-The site has search, a page for every company, person and fund (a connections map, roles, and every transaction with its sec.gov link), a home page with the largest purchases and sales and the directors on the most boards, and an About page that explains the method and every transaction code.
 
 ## Publish
 
@@ -104,3 +129,9 @@ uv run mypy
 ```
 
 The tests use a small hand-written data set in the SEC's real file layout (`tests/conftest.py`) and never touch the network.
+
+CI runs the tests, ruff and mypy on every push and pull request.
+
+## License
+
+[MIT](LICENSE)
