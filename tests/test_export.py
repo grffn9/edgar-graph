@@ -42,6 +42,18 @@ def test_entity_pages_carry_links_trades_sources_and_map(db, tmp_path):
     assert rings[ACME] == 0 and rings[JANE] == 1 and rings[GLOBEX] == 2
 
 
+def test_reexport_removes_pages_of_entities_no_longer_in_the_graph(db, tmp_path):
+    out = tmp_path / "public"
+    pages = out / "data" / "e"
+    pages.mkdir(parents=True)
+    (pages / "424242.json").write_text("{}", encoding="utf-8")
+    (pages / "notes.json").write_text("{}", encoding="utf-8")
+    export.export_site(db, out)
+    assert not (pages / "424242.json").exists()
+    assert (pages / "notes.json").exists()  # not one of ours
+    assert (pages / f"{ACME}.json").exists()
+
+
 def test_exported_site_contains_no_street_addresses(db, tmp_path):
     out = tmp_path / "public"
     export.export_site(db, out)

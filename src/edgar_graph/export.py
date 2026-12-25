@@ -149,4 +149,9 @@ def export_site(
         writer.json(data_dir / "e" / f"{entity.cik}.json", entity_json(conn, entity, check))
         if progress and (done % 5000 == 0 or done == len(entities)):
             progress(done, len(entities))
+    # A re-export must not leave pages for entities that are no longer in the graph.
+    current = {f"{entity.cik}.json" for entity in entities}
+    for page in (data_dir / "e").glob("*.json"):
+        if page.stem.isdigit() and page.name not in current:
+            page.unlink()
     return ExportResult(out_dir, len(entities), writer.files, writer.bytes)

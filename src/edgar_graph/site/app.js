@@ -242,7 +242,7 @@
       ),
       section(
         "Directors on the most boards",
-        "People who reported as a director at more than one company. Shared directors are what tie companies together " +
+        "People who reported as a director at more than one company. Shared insiders are what tie companies together " +
           "in the graph. Fund families often share one board across many funds, so their directors lead this list.",
         directorsList(feed.directors),
       ),
@@ -565,12 +565,12 @@
             "People and organizations are identified only by their SEC ID (CIK), never by matching names. Readable " +
               "names such as “Timothy D Cook” are generated from the filed name (“COOK TIMOTHY D”), which each page also shows.",
           ),
-          li("Amended filings are marked “amended” and listed beside the filing they correct. The largest-trade lists leave amendments out so a trade isn't counted twice."),
+          li("Amended filings are marked “amended” and listed as well as the filing they correct, so an entity page can show both versions of a trade. The largest-trade lists use the amended figures and drop the version they replace."),
           li(
             "Prices are typed by hand, and a total typed into the price box can turn a small sale into a billion-dollar " +
               "one. The largest-trade lists only include trades priced within 3× of the median price at least three " +
-              "other insiders of the same company reported. Trades far outside that range are marked “unusual price” " +
-              "everywhere else on the site. A trade filed twice by the same insider is listed once.",
+              "other filers at the same company reported. Trades far outside that range are marked “unusual price” " +
+              "everywhere else on the site. Trades at one company with the same date, shares and price are listed once, with every filer, since they are usually one block reported several times.",
           ),
           li("Only the loaded quarters are covered. Someone who filed nothing in that period doesn't appear."),
           li("Filings include street addresses. This site never stores or shows them."),

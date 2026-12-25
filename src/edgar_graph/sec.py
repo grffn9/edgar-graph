@@ -51,6 +51,8 @@ def user_agent(explicit: str | None = None) -> str:
         )
     if not _EMAIL.search(value):
         raise SecError(f'{USER_AGENT_ENV} needs a contact email, e.g. "Jane Doe jane@example.com".')
+    if "you@example.com" in value.lower():
+        raise SecError(f"{USER_AGENT_ENV} is still the .env.example placeholder. Use your own.")
     return value
 
 

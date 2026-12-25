@@ -1,8 +1,9 @@
 """The graph store: SQLite tables plus the queries the CLI and the site export share.
 
 Nodes are entities (companies, people, organizations) keyed by the SEC's CIK. Edges are the
-insider roles reported in filings, rolled up into one `link` row per owner and company. Every
-fact keeps its filing's accession number, so it can always be traced back to sec.gov.
+insider roles reported in filings, rolled up into one `link` row per owner and company. Roles
+and transactions keep their filing's accession number, so they can be traced back to sec.gov;
+a `link` row is a summary and keeps only dates and a filing count.
 """
 
 import sqlite3
@@ -156,6 +157,24 @@ txn t JOIN filing f ON f.accession = t.accession JOIN entity i ON i.cik = f.issu
 _TRADES_OF = """
 t.accession IN (SELECT accession FROM filing WHERE issuer_cik = :cik
                 UNION SELECT accession FROM role WHERE owner_cik = :cik)
+"""
+# True for a trade that a later amendment by the same filer restates: same company, date and code,
+# and the same shares or price. If the amended row repeats a row of this filing exactly, it only
+# supersedes that row, not its neighbours at the same price.
+_SUPERSEDED = """
+EXISTS (
+    SELECT 1 FROM filing fa JOIN txn a ON a.accession = fa.accession
+     WHERE fa.issuer_cik = f.issuer_cik AND fa.form LIKE '%/A'
+       AND (fa.filed, fa.accession) > (f.filed, f.accession)
+       AND a.derivative = t.derivative AND a.date = t.date AND a.code = t.code
+       AND (a.shares = t.shares OR a.price = t.price)
+       AND ((a.shares = t.shares AND a.price = t.price)
+            OR NOT EXISTS (SELECT 1 FROM txn same
+                            WHERE same.accession = t.accession AND same.derivative = a.derivative
+                              AND same.date = a.date AND same.code = a.code
+                              AND same.shares = a.shares AND same.price = a.price))
+       AND EXISTS (SELECT 1 FROM role ra JOIN role r ON r.owner_cik = ra.owner_cik
+                    WHERE ra.accession = fa.accession AND r.accession = f.accession))
 """
 ROLE_LABELS = (
     ("director", "Director"),
@@ -521,14 +540,16 @@ def largest_trades(
 ) -> list[Trade]:
     """Biggest non-derivative trades with this code by dollar value.
 
-    Amendments are left out. One block reported in several filings (a filing sent twice, or
-    a fund and its manager each reporting the same shares) is listed once, with every filer.
+    A trade restated by a later amendment is left out and the amended figures are listed instead.
+    One block reported in several filings (a filing sent twice, or a fund and its manager each
+    reporting the same shares) is listed once, with every filer. The match is on company, date,
+    shares and price, so two insiders' identical but separate trades are also listed as one.
     With a PriceCheck, only trades whose price checks out are kept.
     """
     rows = conn.execute(
         f"""SELECT {_TRADE} FROM {_TRADE_FROM}
-             WHERE t.code = ? AND t.derivative = 0 AND f.form NOT LIKE '%/A'
-               AND t.shares > 0 AND t.price > 0
+             WHERE t.code = ? AND t.derivative = 0 AND t.shares > 0 AND t.price > 0
+               AND NOT {_SUPERSEDED}
              ORDER BY t.shares * t.price DESC LIMIT ?""",
         (code, limit * 20),
     ).fetchall()
