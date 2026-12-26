@@ -101,11 +101,14 @@
     const parts = [];
     if (meta.quarters.length) parts.push(`SEC insider data sets ${meta.quarters.join(", ")}`);
     if (meta.daily_days) {
-      const unread = meta.skipped ? `, ${plural(meta.skipped, "filing")} could not be read` : "";
       parts.push(
         `${plural(meta.daily_days, "daily filing index", "daily filing indexes")} ` +
-          `between ${meta.daily_first} and ${meta.daily_last}${unread}`,
+          `dated ${meta.daily_first} to ${meta.daily_last} (days in between may be missing)`,
       );
+    }
+    if (meta.partial_days) parts.push(`part of ${plural(meta.partial_days, "more filing day")}`);
+    if (meta.skipped) {
+      parts.push(`${plural(meta.skipped, "filing")} could not be read and ${meta.skipped === 1 ? "is" : "are"} not shown`);
     }
     return parts.join("; ");
   }
@@ -151,9 +154,12 @@
             href: t.by_url,
             target: "_blank",
             rel: "noopener",
-            title: `A later amendment (${t.by}) reports this trade again. Opens the amendment on sec.gov.`,
+            title:
+              `A later amendment (${t.by}) lists a trade with the same company, date and code, and the same ` +
+              "shares or price. It may replace this row. Opens the amendment on sec.gov.",
+            "aria-label": `possibly restated: see later amendment ${t.by} on sec.gov`,
           },
-          "restated later",
+          "possibly restated",
         ),
       );
     }
@@ -246,7 +252,7 @@
           { class: "lede" },
           "Every director, officer and 10% owner of a US public company must report their trades in its stock " +
             `to the SEC. This site links ${fmtCount.format(meta.filings)} of those filings (Forms 3, 4 and 5, ` +
-            `filed ${meta.first_filed} to ${meta.last_filed}) into one map of companies and the people and ` +
+            `with filing dates from ${meta.first_filed} to ${meta.last_filed}; not every day in between is necessarily loaded) into one map of companies and the people and ` +
             "funds behind them. Every row links to the original filing on sec.gov.",
         ),
         el(
@@ -255,7 +261,12 @@
           stat(meta.companies, "companies"),
           stat(meta.people, "people"),
           stat(meta.organizations, "funds and other organizations"),
-          stat(meta.transactions, "transactions"),
+          stat(
+            meta.transactions,
+            meta.superseded
+              ? `transaction rows as filed, including ${fmtCount.format(meta.superseded)} that a later amendment appears to restate`
+              : "transaction rows as filed",
+          ),
         ),
       ),
       section(
@@ -303,7 +314,7 @@
       parts.push(`Reported as ${listWords(roles) || "an insider"} at ${plural(insiderOf.length, "company", "companies")}.`);
     }
     const restated = e.tx_restated
-      ? `, counting ${fmtCount.format(e.tx_restated)} that a later amendment restates`
+      ? `, including ${fmtCount.format(e.tx_restated)} that a later amendment appears to restate`
       : "";
     parts.push(`${plural(e.tx_total, "transaction row")} reported${restated}.`);
     return parts.join(" ");
@@ -597,14 +608,14 @@
             "People and organizations are identified only by their SEC ID (CIK), never by matching names. Readable " +
               "names such as “Timothy D Cook” are generated from the filed name (“COOK TIMOTHY D”), which each page also shows.",
           ),
-          li("Amended filings are marked “amended” and listed as well as the filing they correct. When an amendment by the same filer reports the same trade again, the earlier row is faded and marked “restated later”, and the largest-trade lists leave it out. The match is on company, filer, date, code, and shares or price; an amendment that changes the date or code isn't matched, so both rows then show unmarked."),
+          li("Amended filings are marked “amended” and listed as well as the filing they correct. When a later amendment sharing a filer lists a trade with the same company, date and code, and the same shares or price, the earlier row is greyed and marked “possibly restated”, and the largest-trade lists leave it out. This is an automatic match and can be wrong, for example when several trades were made on one day at one price. If an amendment changes the date or code, or both shares and price, no match is made and both rows show unmarked."),
           li(
             "Prices are typed by hand, and a total typed into the price box can turn a small sale into a billion-dollar " +
               "one. The largest-trade lists only include trades priced within 3× of the median price at least three " +
               "other filers at the same company reported. Trades far outside that range are marked “unusual price” " +
               "everywhere else on the site. Trades at one company with the same date, shares and price are listed once, with every filer, since they are usually one block reported several times.",
           ),
-          li("Only the loaded quarters and days are covered. Someone who filed nothing in that period doesn't appear."),
+          li("Only the loaded quarters and days are covered, and there can be gaps between them. A filing that couldn't be read is left out. Someone missing here may still have filed with the SEC."),
           li("Filings include street addresses. This site never stores or shows them."),
           li("Nothing here is investment advice."),
         ),

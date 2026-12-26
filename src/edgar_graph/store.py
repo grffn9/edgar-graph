@@ -660,6 +660,11 @@ def stats(conn: sqlite3.Connection) -> dict[str, Any]:
         "daily_days": days,
         "daily_first": first_day,
         "daily_last": last_day,
+        "partial_days": conn.execute(
+            """SELECT COUNT(DISTINCT filed) FROM filing
+                WHERE quarter NOT IN (SELECT quarter FROM load_log)
+                  AND filed NOT IN (SELECT day FROM daily_log)"""
+        ).fetchone()[0],
         "skipped": count("skipped"),
         "superseded": count("superseded"),
         "companies": kinds.get("company", 0),

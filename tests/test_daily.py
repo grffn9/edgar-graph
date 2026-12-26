@@ -163,6 +163,7 @@ def test_an_interrupted_day_resumes_where_it_stopped(db):
     with pytest.raises(sec.SecError, match="429"):
         daily.load_day(db, client, DAY, INDEX)
     assert store.loaded_days(db) == set()
+    assert store.stats(db)["partial_days"] == 1
     blocked = f"{daily.ARCHIVES}edgar/data/1000/{accession(2)}.txt"
     answers[blocked] = submission().encode()
     seen.clear()

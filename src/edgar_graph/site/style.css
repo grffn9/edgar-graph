@@ -88,7 +88,8 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-sp
 td:first-child, td.src { white-space: nowrap; }
 .pos { color: var(--buy); }
 .neg { color: var(--sell); }
-tr.restated td:not(:nth-last-child(-n+2)) { opacity: 0.55; }
+tr.restated td:not(:nth-last-child(-n+2)),
+tr.restated td:not(:nth-last-child(-n+2)) :is(span, b) { color: var(--muted); }
 .code { white-space: nowrap; }
 .code b { font-family: var(--mono); }
 .code .security { display: block; color: var(--muted); font-size: 0.8rem; white-space: normal; }
@@ -98,6 +99,7 @@ tr.restated td:not(:nth-last-child(-n+2)) { opacity: 0.55; }
   display: inline-block; font-size: 0.75rem; padding: 1px 7px; margin: 0 4px 2px 0;
   border-radius: 999px; background: var(--soft); color: var(--muted); white-space: nowrap; cursor: help;
 }
+a.tag { cursor: pointer; color: var(--accent); }
 .tick {
   display: inline-block; font-size: 0.72rem; font-weight: 600; margin-left: 6px; padding: 0 5px;
   border: 1px solid var(--border); border-radius: 4px; color: var(--muted); vertical-align: 1px;

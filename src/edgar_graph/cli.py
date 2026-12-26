@@ -176,12 +176,16 @@ def cmd_stats(args: argparse.Namespace) -> int:
     if not stats["filings"]:
         print("Nothing loaded yet. Run: edgar-graph ingest 2026q3")
         return 0
-    print(f"Quarters:      {', '.join(stats['quarters'])}")
+    print(f"Quarters:      {', '.join(stats['quarters']) or 'none'}")
     if stats["daily_days"]:
         print(
-            f"Daily top-up:  {stats['daily_days']:,} filing days from {stats['daily_first']} "
-            f"to {stats['daily_last']} ({stats['skipped']:,} filings could not be read)"
+            f"Daily top-up:  {stats['daily_days']:,} filing days between {stats['daily_first']} "
+            f"and {stats['daily_last']}, gaps possible"
         )
+    if stats["partial_days"]:
+        print(f"Unfinished:    {stats['partial_days']:,} filing days, run update again")
+    if stats["skipped"]:
+        print(f"Not readable:  {stats['skipped']:,} filings, not included")
     print(f"Filings:       {stats['filings']:,} ({stats['first_filed']} to {stats['last_filed']})")
     print(f"Companies:     {stats['companies']:,}")
     print(f"People:        {stats['people']:,}")
@@ -189,7 +193,7 @@ def cmd_stats(args: argparse.Namespace) -> int:
     print(f"Insider links: {stats['links']:,}")
     print(
         f"Transactions:  {stats['transactions']:,} as filed, "
-        f"{stats['superseded']:,} since restated by an amendment"
+        f"{stats['superseded']:,} matched to a later amendment"
     )
     return 0
 
@@ -261,7 +265,7 @@ def cmd_show(args: argparse.Namespace) -> int:
             for note, on in (
                 ("10b5-1 plan", trade.plan_10b5_1 == 1),
                 ("amended", trade.amended),
-                (f"restated by {trade.superseded_by}", trade.superseded_by is not None),
+                (f"possibly restated by {trade.superseded_by}", trade.superseded_by is not None),
                 (f"derivative: {trade.security}", trade.derivative),
                 ("unusual price, check the filing", check.status(trade) == "unusual"),
             )

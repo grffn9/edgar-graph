@@ -77,6 +77,15 @@ Loaded 2026q3: 38,152 filings, 41,346 insider reports, 79,090 transactions
 Graph: 4,716 companies, 22,122 people, 1,598 funds and other organizations, 26,133 insider links (data/edgar-graph.db)
 ```
 
+Add filings newer than the last quarterly data set, from the EDGAR daily index (one request per filing, so a day takes a few minutes):
+
+```bash
+uv run edgar-graph update                      # from the day after what's loaded, up to today
+uv run edgar-graph update --since 2026-10-01   # or from a day you choose
+```
+
+This has been tested on invented filings only, not yet against live sec.gov. [docs/daily-top-up.md](docs/daily-top-up.md) covers how it works and what it skips.
+
 Look up a company, person or fund by ticker, CIK or name:
 
 ```bash
@@ -104,6 +113,7 @@ Serving public at http://127.0.0.1:8000/  (Ctrl+C to stop)
 |---|---|
 | `sec.py` | Checks the User-Agent, spaces requests (under 7 a second; the SEC allows 10), finds and downloads a quarter's zip |
 | `load.py` | Reads the zip's tab-separated tables into SQLite in one transaction; reloading a quarter replaces it |
+| `daily.py` | Reads the EDGAR daily index and each new filing's XML into the same tables; the quarter's data set replaces these rows later |
 | `store.py` | Schema and graph queries: links, transactions, two-hop neighborhoods, directors on several boards, largest trades, price check |
 | `names.py` | Readable names ("COOK TIMOTHY D" becomes "Timothy D Cook"), person or organization guess, ticker cleanup |
 | `export.py` | Writes the site: the app files plus one JSON file per entity |
@@ -113,7 +123,7 @@ The graph: entities (company, person, organization) keyed by the SEC's CIK, fili
 
 ## Accuracy and privacy
 
-- Facts are shown as filed, in neutral words. Transaction codes are explained, the 10b5-1 plan flag is shown, and amendments are labeled. An entity page lists an amended trade next to the original; the largest-trade lists use the amended figures only.
+- Facts are shown as filed, in neutral words. Transaction codes are explained, the 10b5-1 plan flag is shown, and amendments are labeled. An entity page lists an amended trade next to the original and marks the original "possibly restated" when the two rows match on company, filer, date, code, and shares or price. The largest-trade lists use the amended figures only.
 - Identity is the SEC's CIK only; people are never merged by name. Readable names are a heuristic, and each entity's own page also shows the filed name.
 - Prices are typed by hand, so the largest-trade lists only include trades priced within 3× of the median price reported by at least three other filers at the same company. Each member of a joint filing counts as a filer, so this catches typing errors but isn't independent confirmation. Trades outside that range are marked "unusual price". Trades at one company with the same date, shares and price are listed once, with every filer. That is usually one block reported several times, but two separate identical trades would merge too.
 - The filings' street address columns are never stored in the graph or published. The downloaded zip in `data/raw/` still has them, and free-text remarks are kept in the database as filed but not exported.
