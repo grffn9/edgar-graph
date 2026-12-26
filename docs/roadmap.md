@@ -21,12 +21,12 @@ Public figures: EDGAR covers anyone who is a corporate insider, large holder or 
 ## Graph model
 
 - Nodes: company, person, organization (funds, trusts, holding companies) and filing. Later: security, offering, event, audit firm.
-- Edges: insider-of (role, title, first and last filing) and reported transaction. Later: owns-5%, holds (13F), subsidiary-of, related-person-of (Form D), audited-by. Derived: board interlock (two companies share a director).
-- Rules: the CIK is identity and people are never merged by name. Every edge keeps its filing's accession number and dates, so any fact links to sec.gov and the graph can be viewed as of a date.
+- Edges: insider-of (role, title, first and last filing) and reported transaction. Later: owns-5%, holds (13F), subsidiary-of, related-person-of (Form D), audited-by. Later, derived: board interlock (two companies share a director). Today's maps connect companies through any shared insider.
+- Rules: the CIK is identity and people are never merged by name. Every reported role and transaction keeps its filing's accession number and date, so it links to sec.gov. The rolled-up insider-of edge keeps only its first and last filing dates.
 
 ## Phases
 
-1. **Insiders (done).** Whole market from the quarterly data sets, SQLite graph, CLI, static site with entity pages, connections maps, largest trades and board interlocks.
+1. **Insiders (done).** Whole market from the quarterly data sets, SQLite graph, CLI, static site with entity pages, connections maps, largest trades and the directors on the most boards.
 2. **Fresher and fuller ownership.** Daily top-up from the EDGAR daily index (same parser fed by per-filing XML); fold amendments into the filings they correct; Schedules 13D/13G; Form 13F with an open identifier mapping (FIGI) instead of republished CUSIPs; Form 144.
 3. **Events and structure.** Form D raises and related persons; 8-K items next to insider activity; Exhibit 21 subsidiaries.
 4. **Context.** Former names, industries and financials from the submissions and XBRL APIs; auditor and pay-versus-performance data; enrichment from Wikidata and GLEIF (legal entity IDs and parent companies).

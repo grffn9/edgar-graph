@@ -39,11 +39,11 @@ def test_top_directors_finds_the_interlock(db):
     assert [c.cik for c in companies] == [ACME, GLOBEX]
 
 
-def test_largest_sales_skip_amendments_and_carry_joint_filers(db):
+def test_largest_sales_use_amended_figures_and_carry_joint_filers(db):
     sales = store.largest_trades(db, "S")
     assert [(t.accession, t.value) for t in sales] == [
         ("0000005003-26-000005", 2_375_000.0),
-        ("0000005002-26-000003", 6_250.0),
+        ("0000005002-26-000004", 6_375.0),  # the 4/A price, not the original $12.50
     ]
     assert {owner.cik for owner in sales[0].owners} == {FUND, 5004}
     assert sales[0].url == (
@@ -105,6 +105,27 @@ def test_largest_trades_drop_price_typos_and_repeat_filings(tmp_path):
     assert check.status(typo) == "unusual"
     assert check.status(biggest[0]) == "ok"
     assert len(store.largest_trades(conn, "S", 10)) == 5  # unchecked: the typo leads
+
+
+def test_amendment_replaces_only_the_trade_it_corrects(tmp_path):
+    original = widget_sale(1, 6001, "ALPHA ANN", 100, 20.0)
+    second_lot = widget_sale(1, 6001, "ALPHA ANN", 300, 20.0)["NONDERIV_TRANS.tsv"]
+    second_lot["NONDERIV_TRANS_SK"] = "2"
+    other_filer = widget_sale(3, 6002, "BETA BOB", 100, 25.0)
+    amended = widget_sale(4, 6001, "ALPHA ANN", 100, 20.0)
+    amended["SUBMISSION.tsv"].update(DOCUMENT_TYPE="4/A", FILING_DATE="12-SEP-2026")
+    filings = [original, other_filer, amended]
+    tables = {member: [filing[member] for filing in filings] for member in original}
+    tables["NONDERIV_TRANS.tsv"].append(second_lot)
+    conn = store.connect(":memory:")
+    load.load_quarter(conn, write_dataset(tmp_path / "2026q3_form345.zip", tables))
+
+    # The 4/A restates the 100-share lot; the 300-share lot at the same price still stands.
+    assert [(t.accession[-1], t.shares) for t in store.largest_trades(conn, "S")] == [
+        ("1", 300),
+        ("3", 100),
+        ("4", 100),
+    ]
 
 
 def test_prices_with_too_few_comparisons_are_unverified(db):

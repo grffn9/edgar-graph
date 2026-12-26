@@ -84,6 +84,8 @@ def test_user_agent_needs_a_contact_email(monkeypatch):
         sec.user_agent()
     with pytest.raises(sec.SecError, match="needs a contact email"):
         sec.user_agent("Jane Doe")
+    with pytest.raises(sec.SecError, match="placeholder"):
+        sec.user_agent("Your Name you@example.com")
     monkeypatch.setenv(sec.USER_AGENT_ENV, "Jane Doe jane@example.com")
     assert sec.user_agent() == "Jane Doe jane@example.com"
 

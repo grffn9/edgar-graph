@@ -1,7 +1,8 @@
 """Load one quarter of the SEC insider-transactions data set into the graph store.
 
 Each quarterly zip holds every Form 3, 4 and 5 filed that quarter as tab-separated tables.
-Address columns are never read, so the graph never stores where people live.
+Address columns are dropped on the way in, so they never reach the graph. The free-text remarks
+are kept as filed and are not exported to the site.
 """
 
 import csv
@@ -118,6 +119,11 @@ def load_quarter(conn: sqlite3.Connection, path: Path, quarter: str | None = Non
         conn.executemany(store.INSERT_ROLE, roles)
         conn.executemany(store.INSERT_TXN, trades)
         store.rebuild_links(conn)
+        # Anyone who only appeared in an earlier load of this quarter goes too.
+        conn.execute(
+            "DELETE FROM entity WHERE cik NOT IN (SELECT issuer_cik FROM filing)"
+            " AND cik NOT IN (SELECT owner_cik FROM role)"
+        )
         loaded_at = datetime.now(UTC).isoformat(timespec="seconds")
         conn.execute(
             store.LOG_LOAD, (quarter, path.name, loaded_at, len(filings), len(roles), len(trades))

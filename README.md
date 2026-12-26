@@ -4,11 +4,11 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-blue.svg)
 
-Turns SEC insider filings (Forms 3, 4 and 5) into a knowledge graph of who is an insider at which US public company, what they reported buying, selling, being granted or giving away, and which companies are tied together through shared directors. It builds one SQLite file from the SEC's bulk data and exports a static website anyone can browse, with every transaction linked to its filing on sec.gov.
+Turns SEC insider filings (Forms 3, 4 and 5) into a knowledge graph of who is an insider at which US public company, what they reported buying, selling, being granted or giving away, and which companies are tied together through shared insiders. It builds one SQLite file from the SEC's bulk data and exports a static website anyone can browse, with every transaction shown linked to its filing on sec.gov.
 
 ## What's in the graph
 
-Nodes are companies, people and organizations (funds, trusts, holding companies), each keyed by its SEC CIK. Edges are insider roles (director, officer, 10% owner, other, with title and first and last filing date) and reported transactions. Board interlocks, two companies that share an insider, are derived from those edges.
+Nodes are companies, people and organizations (funds, trusts, holding companies), each keyed by its SEC CIK. Edges are insider roles (director, officer, 10% owner, other, with title and first and last filing date) and reported transactions. Connections between companies are derived from those edges: two companies are connected when they share an insider of any kind, so a fund that owns 10% of both counts as well as a shared director.
 
 One quarter of data (2026q3, a single download of about 10 MB) gives:
 
@@ -46,13 +46,13 @@ Transactions (10 most recent of 23)
   ...
 ```
 
-The site adds search, a page for every company, person and fund (a connections map, roles, and every transaction with its sec.gov link), a home page with the largest purchases and sales and the directors on the most boards, and an About page that explains the method and every transaction code.
+The site adds search, a page for every company, person and fund (a connections map, roles, and up to 300 of the latest transactions, each with its sec.gov link), a home page with the largest purchases and sales and the directors on the most boards, and an About page that explains the method and every transaction code.
 
 Version 1 covers Forms 3, 4 and 5, loaded from the SEC's quarterly [insider transactions data sets](https://www.sec.gov/data-research/sec-markets-data/insider-transactions-data-sets), which go back to 2006q1. [docs/roadmap.md](docs/roadmap.md) covers what comes next: ownership filings (13D/13G, 13F), private fundraising (Form D), corporate events (8-K) and links to public officials.
 
 ## Install
 
-Needs [uv](https://docs.astral.sh/uv/), which installs Python 3.12 if you don't have it. There are no runtime dependencies outside the standard library.
+Needs [uv](https://docs.astral.sh/uv/), which installs the Python version pinned in `.python-version` (3.15) if you don't have it. The code supports 3.12 and newer; CI tests the pinned version. There are no runtime dependencies outside the standard library.
 
 ```bash
 git clone https://github.com/grffn9/edgar-graph.git
@@ -63,7 +63,7 @@ uv sync
 The SEC asks every automated client to identify itself with a name and contact email. Copy `.env.example` to `.env` and fill it in (`.env` is gitignored), or set the variable in your shell:
 
 ```bash
-EDGAR_USER_AGENT="Jane Doe jane@example.com"
+export EDGAR_USER_AGENT="Jane Doe jane@example.com"   # PowerShell: $env:EDGAR_USER_AGENT = "Jane Doe jane@example.com"
 ```
 
 ## Use
@@ -104,7 +104,7 @@ Serving public at http://127.0.0.1:8000/  (Ctrl+C to stop)
 |---|---|
 | `sec.py` | Checks the User-Agent, spaces requests (under 7 a second; the SEC allows 10), finds and downloads a quarter's zip |
 | `load.py` | Reads the zip's tab-separated tables into SQLite in one transaction; reloading a quarter replaces it |
-| `store.py` | Schema and graph queries: links, transactions, two-hop neighborhoods, board interlocks, largest trades, price check |
+| `store.py` | Schema and graph queries: links, transactions, two-hop neighborhoods, directors on several boards, largest trades, price check |
 | `names.py` | Readable names ("COOK TIMOTHY D" becomes "Timothy D Cook"), person or organization guess, ticker cleanup |
 | `export.py` | Writes the site: the app files plus one JSON file per entity |
 | `site/` | `index.html`, `app.js`, `style.css`, with no frameworks and no CDNs |
@@ -113,10 +113,10 @@ The graph: entities (company, person, organization) keyed by the SEC's CIK, fili
 
 ## Accuracy and privacy
 
-- Facts are shown as filed, in neutral words. Transaction codes are explained, the 10b5-1 plan flag is shown, and amendments are labeled.
-- Identity is the SEC's CIK only; people are never merged by name. Readable names are a heuristic, and the filed name is always shown too.
-- Prices are typed by hand, so the largest-trade lists only include trades priced within 3× of the median price that at least three other insiders of the same company reported. Trades outside that range are marked "unusual price". One block reported in several filings is listed once, with every filer.
-- Street addresses in the filings are never read, stored or published.
+- Facts are shown as filed, in neutral words. Transaction codes are explained, the 10b5-1 plan flag is shown, and amendments are labeled. An entity page lists an amended trade next to the original; the largest-trade lists use the amended figures only.
+- Identity is the SEC's CIK only; people are never merged by name. Readable names are a heuristic, and each entity's own page also shows the filed name.
+- Prices are typed by hand, so the largest-trade lists only include trades priced within 3× of the median price reported by at least three other filers at the same company. Each member of a joint filing counts as a filer, so this catches typing errors but isn't independent confirmation. Trades outside that range are marked "unusual price". Trades at one company with the same date, shares and price are listed once, with every filer. That is usually one block reported several times, but two separate identical trades would merge too.
+- The filings' street address columns are never stored in the graph or published. The downloaded zip in `data/raw/` still has them, and free-text remarks are kept in the database as filed but not exported.
 - Nothing here is investment advice.
 
 ## Develop
@@ -130,7 +130,7 @@ uv run mypy
 
 The tests use a small hand-written data set in the SEC's real file layout (`tests/conftest.py`) and never touch the network.
 
-CI runs the tests, ruff and mypy on every push and pull request.
+CI runs the tests, ruff and mypy on every pull request and every push to `main`.
 
 ## License
 

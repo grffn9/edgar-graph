@@ -1,7 +1,17 @@
 import zipfile
 
 import pytest
-from conftest import ACME, FUND, GLOBEX, JANE, JOHN, RICHARD, SECRET_ADDRESS
+from conftest import (
+    ACME,
+    FUND,
+    GLOBEX,
+    JANE,
+    JOHN,
+    RICHARD,
+    ROWS,
+    SECRET_ADDRESS,
+    write_dataset,
+)
 
 from edgar_graph import load, store
 
@@ -52,6 +62,16 @@ def test_reloading_a_quarter_replaces_it(db, dataset):
     before = [count(db, table) for table in ("entity", "filing", "role", "txn", "link")]
     load.load_quarter(db, dataset)
     assert [count(db, table) for table in ("entity", "filing", "role", "txn", "link")] == before
+
+
+def test_reloading_drops_people_who_are_no_longer_in_the_quarter(db, tmp_path):
+    without_john = {
+        member: [row for row in rows if row["ACCESSION_NUMBER"] != "0000005005-26-000006"]
+        for member, rows in ROWS.items()
+    }
+    load.load_quarter(db, write_dataset(tmp_path / "2026q3_form345.zip", without_john))
+    assert store.get_entity(db, JOHN) is None
+    assert store.get_entity(db, JANE) is not None
 
 
 def test_street_addresses_are_never_stored(db):
