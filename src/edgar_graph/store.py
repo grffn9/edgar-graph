@@ -6,17 +6,20 @@ and transactions keep their filing's accession number, so they can be traced bac
 a `link` row is a summary and keeps only dates and a filing count.
 """
 
+import re
 import sqlite3
 import statistics
 from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
+from datetime import date
 from itertools import batched
 from pathlib import Path
 from typing import Any
 
 from edgar_graph.names import ticker_symbols
 
+DERIVED_VERSION = 1  # raise it when rebuild_derived changes, so old graphs are recomputed
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS entity (
     cik       INTEGER PRIMARY KEY,
@@ -80,6 +83,21 @@ CREATE TABLE IF NOT EXISTS load_log (
     filings      INTEGER NOT NULL,
     owners       INTEGER NOT NULL,
     transactions INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS daily_log (  -- days loaded from the EDGAR daily index
+    day TEXT PRIMARY KEY
+);
+CREATE TABLE IF NOT EXISTS skipped (  -- daily filings that could not be read
+    accession TEXT PRIMARY KEY,
+    day       TEXT NOT NULL,
+    reason    TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS superseded (  -- rebuilt after every load, like link
+    accession    TEXT NOT NULL,
+    derivative   INTEGER NOT NULL,
+    seq          INTEGER NOT NULL,
+    by_accession TEXT NOT NULL,          -- the latest amendment that restates the trade
+    PRIMARY KEY (accession, derivative, seq)
 );
 CREATE INDEX IF NOT EXISTS filing_issuer ON filing (issuer_cik);
 CREATE INDEX IF NOT EXISTS filing_quarter ON filing (quarter);
@@ -149,32 +167,43 @@ SELECT {_ENTITY}, l.director, l.officer, l.ten_pct, l.other, l.title,
 _TRADE = """
 t.accession, t.derivative, t.security, t.date, t.code, t.shares, t.price, t.acq_disp,
 t.shares_after, t.ownership, f.form, f.filed, f.plan_10b5_1,
+s.by_accession AS superseded_by,
 i.cik AS i_cik, i.name AS i_name, i.display AS i_display, i.kind AS i_kind, i.ticker AS i_ticker
 """
 _TRADE_FROM = """
 txn t JOIN filing f ON f.accession = t.accession JOIN entity i ON i.cik = f.issuer_cik
+LEFT JOIN superseded s
+  ON s.accession = t.accession AND s.derivative = t.derivative AND s.seq = t.seq
 """
 _TRADES_OF = """
 t.accession IN (SELECT accession FROM filing WHERE issuer_cik = :cik
                 UNION SELECT accession FROM role WHERE owner_cik = :cik)
 """
-# True for a trade that a later amendment by the same filer restates: same company, date and code,
-# and the same shares or price. If the amended row repeats a row of this filing exactly, it only
-# supersedes that row, not its neighbours at the same price.
-_SUPERSEDED = """
-EXISTS (
-    SELECT 1 FROM filing fa JOIN txn a ON a.accession = fa.accession
-     WHERE fa.issuer_cik = f.issuer_cik AND fa.form LIKE '%/A'
-       AND (fa.filed, fa.accession) > (f.filed, f.accession)
-       AND a.derivative = t.derivative AND a.date = t.date AND a.code = t.code
-       AND (a.shares = t.shares OR a.price = t.price)
+# Trades that a later amendment sharing an owner appears to restate: same company, date and code,
+# and the same shares or price. If the amended row repeats a row of the filing exactly, it only
+# supersedes that row. Otherwise it must have a single candidate: with several, nothing is marked.
+# It starts from the few amendments; CROSS JOIN keeps SQLite from starting anywhere else.
+_REBUILD_SUPERSEDED = """
+INSERT INTO superseded (accession, derivative, seq, by_accession)
+SELECT accession, derivative, seq, substr(MAX(latest), 11) FROM (
+    SELECT t.accession, t.derivative, t.seq, fa.filed || fa.accession AS latest
+      FROM filing fa
+      CROSS JOIN role ra ON ra.accession = fa.accession
+      CROSS JOIN role r ON r.owner_cik = ra.owner_cik
+      CROSS JOIN filing f ON f.accession = r.accession AND f.issuer_cik = fa.issuer_cik
+           AND (fa.filed, fa.accession) > (f.filed, f.accession)
+      CROSS JOIN txn t ON t.accession = f.accession
+      CROSS JOIN txn a ON a.accession = fa.accession AND a.derivative = t.derivative
+           AND a.date = t.date AND a.code = t.code
+           AND (a.shares = t.shares OR (a.price = t.price AND a.price > 0))
+     WHERE fa.form LIKE '%/A'
        AND ((a.shares = t.shares AND a.price = t.price)
             OR NOT EXISTS (SELECT 1 FROM txn same
                             WHERE same.accession = t.accession AND same.derivative = a.derivative
-                              AND same.date = a.date AND same.code = a.code
-                              AND same.shares = a.shares AND same.price = a.price))
-       AND EXISTS (SELECT 1 FROM role ra JOIN role r ON r.owner_cik = ra.owner_cik
-                    WHERE ra.accession = fa.accession AND r.accession = f.accession))
+                              AND same.seq <> t.seq AND same.date = a.date AND same.code = a.code
+                              AND (same.shares = a.shares
+                                   OR (same.price = a.price AND a.price > 0)))))
+ GROUP BY accession, derivative, seq
 """
 ROLE_LABELS = (
     ("director", "Director"),
@@ -230,6 +259,7 @@ class Trade:
     plan_10b5_1: int | None
     issuer: Entity
     owners: tuple[Entity, ...] = ()
+    superseded_by: str | None = None  # accession of a later amendment restating this trade
 
     @property
     def value(self) -> float | None:
@@ -269,7 +299,19 @@ def connect(path: str | Path) -> sqlite3.Connection:
     conn = sqlite3.connect(path)
     conn.row_factory = sqlite3.Row
     conn.executescript(SCHEMA)
+    if conn.execute("PRAGMA user_version").fetchone()[0] < DERIVED_VERSION:
+        with conn:  # a graph made under an older matching rule, or an interrupted upgrade
+            conn.execute("BEGIN")
+            rebuild_derived(conn)
+            conn.execute(f"PRAGMA user_version = {DERIVED_VERSION}")
     return conn
+
+
+def rebuild_derived(conn: sqlite3.Connection) -> None:
+    """Recompute links and superseded trades (call inside a load)."""
+    rebuild_links(conn)
+    conn.execute("DELETE FROM superseded")
+    conn.execute(_REBUILD_SUPERSEDED)
 
 
 def rebuild_links(conn: sqlite3.Connection) -> None:
@@ -404,6 +446,7 @@ def _trades(conn: sqlite3.Connection, rows: list[sqlite3.Row]) -> list[Trade]:
             plan_10b5_1=row["plan_10b5_1"],
             issuer=_entity(row, "i_"),
             owners=tuple(owners.get(row["accession"], ())),
+            superseded_by=row["superseded_by"],
         )
         for row in rows
     ]
@@ -422,6 +465,13 @@ def transactions(
         params,
     ).fetchall()
     return _trades(conn, rows), total
+
+
+def superseded_count(conn: sqlite3.Connection, cik: int) -> int:
+    """How many of this entity's transactions a later amendment restates."""
+    return conn.execute(
+        f"SELECT COUNT(*) FROM superseded t WHERE {_TRADES_OF}", {"cik": cik}
+    ).fetchone()[0]
 
 
 def neighborhood(
@@ -511,7 +561,9 @@ class PriceCheck:
             """SELECT f.issuer_cik, r.owner_cik, t.price
                  FROM txn t JOIN filing f ON f.accession = t.accession
                  JOIN role r ON r.accession = t.accession
-                WHERE t.derivative = 0 AND t.price > 0"""
+                WHERE t.derivative = 0 AND t.price > 0
+                  AND NOT EXISTS (SELECT 1 FROM superseded s WHERE s.accession = t.accession
+                                     AND s.derivative = t.derivative AND s.seq = t.seq)"""
         ):
             prices[issuer][owner].append(price)
         self._medians = {
@@ -549,7 +601,7 @@ def largest_trades(
     rows = conn.execute(
         f"""SELECT {_TRADE} FROM {_TRADE_FROM}
              WHERE t.code = ? AND t.derivative = 0 AND t.shares > 0 AND t.price > 0
-               AND NOT {_SUPERSEDED}
+               AND s.by_accession IS NULL
              ORDER BY t.shares * t.price DESC LIMIT ?""",
         (code, limit * 20),
     ).fetchall()
@@ -581,15 +633,48 @@ def activity(conn: sqlite3.Connection) -> dict[int, int]:
     return counts
 
 
+def loaded_days(conn: sqlite3.Connection) -> set[str]:
+    return {row[0] for row in conn.execute("SELECT day FROM daily_log")}
+
+
+def next_day(conn: sqlite3.Connection) -> date | None:
+    """Where a top-up starts: after the newest quarter, or the first daily day without one.
+
+    Days already loaded are skipped by the caller, so a gap left by --since gets filled.
+    """
+    ends = []
+    for (quarter,) in conn.execute("SELECT quarter FROM load_log"):
+        if re.fullmatch(r"\d{4}q[1-4]", quarter):
+            year, month = int(quarter[:4]), int(quarter[-1]) * 3
+            ends.append(date(year + month // 12, month % 12 + 1, 1))
+    if ends:
+        return max(ends)
+    return min((date.fromisoformat(day) for day in loaded_days(conn)), default=None)
+
+
 def stats(conn: sqlite3.Connection) -> dict[str, Any]:
     kinds = dict(conn.execute("SELECT kind, COUNT(*) FROM entity GROUP BY kind").fetchall())
     first, last = conn.execute("SELECT MIN(filed), MAX(filed) FROM filing").fetchone()
+
+    days, first_day, last_day = conn.execute(
+        "SELECT COUNT(*), MIN(day), MAX(day) FROM daily_log"
+    ).fetchone()
 
     def count(table: str) -> int:
         return conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
 
     return {
         "quarters": [row[0] for row in conn.execute("SELECT quarter FROM load_log ORDER BY 1")],
+        "daily_days": days,
+        "daily_first": first_day,
+        "daily_last": last_day,
+        "partial_days": conn.execute(
+            """SELECT COUNT(DISTINCT filed) FROM filing
+                WHERE quarter NOT IN (SELECT quarter FROM load_log)
+                  AND filed NOT IN (SELECT day FROM daily_log)"""
+        ).fetchone()[0],
+        "skipped": count("skipped"),
+        "superseded": count("superseded"),
         "companies": kinds.get("company", 0),
         "people": kinds.get("person", 0),
         "organizations": kinds.get("organization", 0),

@@ -1,11 +1,13 @@
 """Polite access to sec.gov: a declared User-Agent, throttling, and quarterly downloads."""
 
 import gzip
+import http.client
 import os
 import re
 import time
 import urllib.error
 import urllib.request
+import zlib
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -94,8 +96,23 @@ class SecClient:
             raise SecError(f"sec.gov returned HTTP {err.code} for {url}") from err
         except urllib.error.URLError as err:
             raise SecError(f"Could not reach sec.gov: {err.reason}") from err
+        except (OSError, http.client.HTTPException, EOFError, zlib.error) as err:
+            raise SecError(f"The connection to sec.gov broke ({type(err).__name__})") from err
         finally:
             self._last = time.monotonic()
+
+
+def text(body: bytes) -> str:
+    """Decode an EDGAR text file. Some index files are served as .gz; older text is Latin-1."""
+    if body.startswith(b"\x1f\x8b"):
+        try:
+            body = gzip.decompress(body)
+        except (OSError, EOFError, zlib.error) as err:
+            raise SecError("sec.gov sent a damaged .gz file") from err
+    try:
+        return body.decode("utf-8")
+    except UnicodeDecodeError:
+        return body.decode("latin-1")
 
 
 def find_zip_link(html: str, quarter: str) -> str | None:
