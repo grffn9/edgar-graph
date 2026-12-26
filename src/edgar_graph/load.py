@@ -7,6 +7,7 @@ are kept as filed and are not exported to the site.
 
 import csv
 import io
+import math
 import re
 import sqlite3
 import zipfile
@@ -85,9 +86,10 @@ def iso_date(value: str) -> str | None:
 
 def number(value: str) -> float | None:
     try:
-        return float(value)
+        parsed = float(value)
     except ValueError:
         return None
+    return parsed if math.isfinite(parsed) else None  # "NaN" would break the site's JSON
 
 
 def flag(value: str) -> int | None:
@@ -114,11 +116,8 @@ def load_quarter(conn: sqlite3.Connection, path: Path, quarter: str | None = Non
         trades = _read_trades(archive, filings)
     with conn:
         _forget(conn, quarter)
-        conn.executemany(store.UPSERT_ENTITY, _entity_rows(issuers, owners))
-        conn.executemany(store.INSERT_FILING, [(*filing, quarter) for filing in filings.values()])
-        conn.executemany(store.INSERT_ROLE, roles)
-        conn.executemany(store.INSERT_TXN, trades)
-        store.rebuild_links(conn)
+        insert_rows(conn, quarter, filings, issuers, owners, roles, trades)
+        store.rebuild_derived(conn)
         # Anyone who only appeared in an earlier load of this quarter goes too.
         conn.execute(
             "DELETE FROM entity WHERE cik NOT IN (SELECT issuer_cik FROM filing)"
@@ -129,6 +128,33 @@ def load_quarter(conn: sqlite3.Connection, path: Path, quarter: str | None = Non
             store.LOG_LOAD, (quarter, path.name, loaded_at, len(filings), len(roles), len(trades))
         )
     return LoadResult(quarter, len(filings), len(roles), len(trades))
+
+
+def insert_rows(
+    conn: sqlite3.Connection,
+    quarter: str,
+    filings: dict[str, tuple],
+    issuers: dict[int, tuple],
+    owners: dict[int, tuple],
+    roles: list[tuple],
+    trades: list[tuple],
+) -> None:
+    """Write parsed rows (call inside a transaction, then store.rebuild_derived)."""
+    # A filing already stored under another quarter or day is replaced whole, never mixed.
+    for table in ("txn", "role"):
+        conn.executemany(f"DELETE FROM {table} WHERE accession = ?", [(key,) for key in filings])
+    conn.executemany(store.UPSERT_ENTITY, _entity_rows(issuers, owners))
+    conn.executemany(store.INSERT_FILING, [(*filing, quarter) for filing in filings.values()])
+    conn.executemany(store.INSERT_ROLE, roles)
+    conn.executemany(store.INSERT_TXN, trades)
+
+
+def note_issuer(seen: dict[int, tuple], cik: int, filed: str, name: str, symbol: str) -> None:
+    _keep_latest(seen, cik, filed, name, names.clean_ticker(symbol))
+
+
+def note_owner(seen: dict[int, tuple], cik: int, filed: str, name: str) -> None:
+    _keep_latest(seen, cik, filed, name)
 
 
 def _rows(archive: zipfile.ZipFile, member: str) -> Iterator[dict[str, str]]:
@@ -266,3 +292,9 @@ def _forget(conn: sqlite3.Connection, quarter: str) -> None:
             (quarter,),
         )
     conn.execute("DELETE FROM filing WHERE quarter = ?", (quarter,))
+    # The data set is complete, so it also replaces any daily top-up of the same quarter.
+    if _QUARTER_IN_NAME.fullmatch(quarter):
+        start = (int(quarter[-1]) - 1) * 3 + 1
+        span = (f"{quarter[:4]}-{start:02d}-01", f"{quarter[:4]}-{start + 2:02d}-31")
+        for table in ("daily_log", "skipped"):
+            conn.execute(f"DELETE FROM {table} WHERE day BETWEEN ? AND ?", span)

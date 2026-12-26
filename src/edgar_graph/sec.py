@@ -98,6 +98,16 @@ class SecClient:
             self._last = time.monotonic()
 
 
+def text(body: bytes) -> str:
+    """Decode an EDGAR text file. Some index files are served as .gz; older text is Latin-1."""
+    if body.startswith(b"\x1f\x8b"):
+        body = gzip.decompress(body)
+    try:
+        return body.decode("utf-8")
+    except UnicodeDecodeError:
+        return body.decode("latin-1")
+
+
 def find_zip_link(html: str, quarter: str) -> str | None:
     """Pull a quarter's zip link out of the SEC data-set page."""
     match = re.search(rf'href="([^"]*/{re.escape(quarter)}_form345\.zip)"', html, re.IGNORECASE)

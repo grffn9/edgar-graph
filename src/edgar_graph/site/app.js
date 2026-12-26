@@ -96,6 +96,20 @@
     window.scrollTo(0, 0);
   }
 
+  // Which filings the site covers, including days added from the EDGAR daily index.
+  function coverage(meta) {
+    const parts = [];
+    if (meta.quarters.length) parts.push(`SEC insider data sets ${meta.quarters.join(", ")}`);
+    if (meta.daily_days) {
+      const unread = meta.skipped ? `, ${plural(meta.skipped, "filing")} could not be read` : "";
+      parts.push(
+        `${plural(meta.daily_days, "daily filing index", "daily filing indexes")} ` +
+          `between ${meta.daily_first} and ${meta.daily_last}${unread}`,
+      );
+    }
+    return parts.join("; ");
+  }
+
   // ---------- transactions ----------
 
   function codeCell(t) {
@@ -128,6 +142,21 @@
       tag("10b5-1 plan", "The filer ticked the box saying this was made under a pre-arranged Rule 10b5-1 trading plan.");
     }
     if (t.form.endsWith("/A")) tag("amended", "From an amended filing that corrects an earlier one.");
+    if (t.by) {
+      tags.push(
+        el(
+          "a",
+          {
+            class: "tag",
+            href: t.by_url,
+            target: "_blank",
+            rel: "noopener",
+            title: `A later amendment (${t.by}) reports this trade again. Opens the amendment on sec.gov.`,
+          },
+          "restated later",
+        ),
+      );
+    }
     if (t.deriv) tag("derivative", `A derivative security: ${t.security || "an option, warrant or similar"}.`);
     if (t.own === "I") tag("indirect", "Held indirectly, for example through a trust, family member or fund.");
     if (t.odd) {
@@ -170,7 +199,7 @@
         el(
           "tbody",
           {},
-          trades.map((t) => el("tr", {}, cols.map(([, render, cls]) => el("td", { class: cls }, render(t))))),
+          trades.map((t) => el("tr", { class: t.by ? "restated" : null }, cols.map(([, render, cls]) => el("td", { class: cls }, render(t))))),
         ),
       ),
     );
@@ -273,7 +302,10 @@
       const roles = [...new Set(insiderOf.flatMap((l) => l.roles))].map((r) => r.toLowerCase());
       parts.push(`Reported as ${listWords(roles) || "an insider"} at ${plural(insiderOf.length, "company", "companies")}.`);
     }
-    parts.push(`${plural(e.tx_total, "transaction")} reported.`);
+    const restated = e.tx_restated
+      ? `, counting ${fmtCount.format(e.tx_restated)} that a later amendment restates`
+      : "";
+    parts.push(`${plural(e.tx_total, "transaction row")} reported${restated}.`);
     return parts.join(" ");
   }
 
@@ -523,8 +555,8 @@
             "https://www.sec.gov/data-research/sec-markets-data/insider-transactions-data-sets",
             "insider transactions data sets",
           ),
-          `, which hold every Form 3, 4 and 5 as filed. Loaded here: ${meta.quarters.join(", ")} (filed ` +
-            `${meta.first_filed} to ${meta.last_filed}). Each transaction links to its filing on sec.gov.`,
+          `, which hold each quarter's Forms 3, 4 and 5, and the EDGAR daily index for newer filings. ` +
+            `Loaded here: ${coverage(meta)} (filed ${meta.first_filed} to ${meta.last_filed}). Each transaction links to its filing on sec.gov.`,
         ),
         el("h2", {}, "Reading the tables"),
         el(
@@ -565,14 +597,14 @@
             "People and organizations are identified only by their SEC ID (CIK), never by matching names. Readable " +
               "names such as “Timothy D Cook” are generated from the filed name (“COOK TIMOTHY D”), which each page also shows.",
           ),
-          li("Amended filings are marked “amended” and listed as well as the filing they correct, so an entity page can show both versions of a trade. The largest-trade lists use the amended figures and drop the version they replace."),
+          li("Amended filings are marked “amended” and listed as well as the filing they correct. When an amendment by the same filer reports the same trade again, the earlier row is faded and marked “restated later”, and the largest-trade lists leave it out. The match is on company, filer, date, code, and shares or price; an amendment that changes the date or code isn't matched, so both rows then show unmarked."),
           li(
             "Prices are typed by hand, and a total typed into the price box can turn a small sale into a billion-dollar " +
               "one. The largest-trade lists only include trades priced within 3× of the median price at least three " +
               "other filers at the same company reported. Trades far outside that range are marked “unusual price” " +
               "everywhere else on the site. Trades at one company with the same date, shares and price are listed once, with every filer, since they are usually one block reported several times.",
           ),
-          li("Only the loaded quarters are covered. Someone who filed nothing in that period doesn't appear."),
+          li("Only the loaded quarters and days are covered. Someone who filed nothing in that period doesn't appear."),
           li("Filings include street addresses. This site never stores or shows them."),
           li("Nothing here is investment advice."),
         ),
@@ -712,7 +744,7 @@
       codes = await getJSON("data/codes.json");
       const meta = await getJSON("data/meta.json");
       document.getElementById("meta-line").textContent =
-        `Data: SEC insider data sets ${meta.quarters.join(", ")}; built ${meta.generated.slice(0, 10)}.`;
+        `Data: ${coverage(meta)}; built ${meta.generated.slice(0, 10)}.`;
     } catch (err) {
       console.error(err);
     }

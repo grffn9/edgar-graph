@@ -6,11 +6,13 @@ and transactions keep their filing's accession number, so they can be traced bac
 a `link` row is a summary and keeps only dates and a filing count.
 """
 
+import re
 import sqlite3
 import statistics
 from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
+from datetime import date, timedelta
 from itertools import batched
 from pathlib import Path
 from typing import Any
@@ -81,6 +83,21 @@ CREATE TABLE IF NOT EXISTS load_log (
     owners       INTEGER NOT NULL,
     transactions INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS daily_log (  -- days loaded from the EDGAR daily index
+    day TEXT PRIMARY KEY
+);
+CREATE TABLE IF NOT EXISTS skipped (  -- daily filings that could not be read
+    accession TEXT PRIMARY KEY,
+    day       TEXT NOT NULL,
+    reason    TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS superseded (  -- rebuilt after every load, like link
+    accession    TEXT NOT NULL,
+    derivative   INTEGER NOT NULL,
+    seq          INTEGER NOT NULL,
+    by_accession TEXT NOT NULL,          -- the latest amendment that restates the trade
+    PRIMARY KEY (accession, derivative, seq)
+);
 CREATE INDEX IF NOT EXISTS filing_issuer ON filing (issuer_cik);
 CREATE INDEX IF NOT EXISTS filing_quarter ON filing (quarter);
 CREATE INDEX IF NOT EXISTS role_owner ON role (owner_cik);
@@ -149,10 +166,13 @@ SELECT {_ENTITY}, l.director, l.officer, l.ten_pct, l.other, l.title,
 _TRADE = """
 t.accession, t.derivative, t.security, t.date, t.code, t.shares, t.price, t.acq_disp,
 t.shares_after, t.ownership, f.form, f.filed, f.plan_10b5_1,
+s.by_accession AS superseded_by,
 i.cik AS i_cik, i.name AS i_name, i.display AS i_display, i.kind AS i_kind, i.ticker AS i_ticker
 """
 _TRADE_FROM = """
 txn t JOIN filing f ON f.accession = t.accession JOIN entity i ON i.cik = f.issuer_cik
+LEFT JOIN superseded s
+  ON s.accession = t.accession AND s.derivative = t.derivative AND s.seq = t.seq
 """
 _TRADES_OF = """
 t.accession IN (SELECT accession FROM filing WHERE issuer_cik = :cik
@@ -161,9 +181,10 @@ t.accession IN (SELECT accession FROM filing WHERE issuer_cik = :cik
 # True for a trade that a later amendment by the same filer restates: same company, date and code,
 # and the same shares or price. If the amended row repeats a row of this filing exactly, it only
 # supersedes that row, not its neighbours at the same price.
-_SUPERSEDED = """
-EXISTS (
-    SELECT 1 FROM filing fa JOIN txn a ON a.accession = fa.accession
+_REBUILD_SUPERSEDED = """
+INSERT INTO superseded (accession, derivative, seq, by_accession)
+SELECT * FROM (SELECT t.accession, t.derivative, t.seq, (
+    SELECT fa.accession FROM filing fa JOIN txn a ON a.accession = fa.accession
      WHERE fa.issuer_cik = f.issuer_cik AND fa.form LIKE '%/A'
        AND (fa.filed, fa.accession) > (f.filed, f.accession)
        AND a.derivative = t.derivative AND a.date = t.date AND a.code = t.code
@@ -174,7 +195,11 @@ EXISTS (
                               AND same.date = a.date AND same.code = a.code
                               AND same.shares = a.shares AND same.price = a.price))
        AND EXISTS (SELECT 1 FROM role ra JOIN role r ON r.owner_cik = ra.owner_cik
-                    WHERE ra.accession = fa.accession AND r.accession = f.accession))
+                    WHERE ra.accession = fa.accession AND r.accession = f.accession)
+     ORDER BY fa.filed DESC, fa.accession DESC LIMIT 1) AS by_accession
+  FROM txn t JOIN filing f ON f.accession = t.accession
+ WHERE f.issuer_cik IN (SELECT issuer_cik FROM filing WHERE form LIKE '%/A'))
+ WHERE by_accession IS NOT NULL
 """
 ROLE_LABELS = (
     ("director", "Director"),
@@ -230,6 +255,7 @@ class Trade:
     plan_10b5_1: int | None
     issuer: Entity
     owners: tuple[Entity, ...] = ()
+    superseded_by: str | None = None  # accession of a later amendment restating this trade
 
     @property
     def value(self) -> float | None:
@@ -268,8 +294,21 @@ def connect(path: str | Path) -> sqlite3.Connection:
         Path(path).parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(path)
     conn.row_factory = sqlite3.Row
+    upgrade = conn.execute(
+        "SELECT COUNT(*) FROM sqlite_master WHERE name IN ('filing', 'superseded')"
+    ).fetchone()[0]
     conn.executescript(SCHEMA)
+    if upgrade == 1:  # a graph made before amendments were matched at load time
+        with conn:
+            rebuild_derived(conn)
     return conn
+
+
+def rebuild_derived(conn: sqlite3.Connection) -> None:
+    """Recompute links and superseded trades (call inside a load)."""
+    rebuild_links(conn)
+    conn.execute("DELETE FROM superseded")
+    conn.execute(_REBUILD_SUPERSEDED)
 
 
 def rebuild_links(conn: sqlite3.Connection) -> None:
@@ -404,6 +443,7 @@ def _trades(conn: sqlite3.Connection, rows: list[sqlite3.Row]) -> list[Trade]:
             plan_10b5_1=row["plan_10b5_1"],
             issuer=_entity(row, "i_"),
             owners=tuple(owners.get(row["accession"], ())),
+            superseded_by=row["superseded_by"],
         )
         for row in rows
     ]
@@ -422,6 +462,13 @@ def transactions(
         params,
     ).fetchall()
     return _trades(conn, rows), total
+
+
+def superseded_count(conn: sqlite3.Connection, cik: int) -> int:
+    """How many of this entity's transactions a later amendment restates."""
+    return conn.execute(
+        f"SELECT COUNT(*) FROM superseded t WHERE {_TRADES_OF}", {"cik": cik}
+    ).fetchone()[0]
 
 
 def neighborhood(
@@ -511,7 +558,9 @@ class PriceCheck:
             """SELECT f.issuer_cik, r.owner_cik, t.price
                  FROM txn t JOIN filing f ON f.accession = t.accession
                  JOIN role r ON r.accession = t.accession
-                WHERE t.derivative = 0 AND t.price > 0"""
+                WHERE t.derivative = 0 AND t.price > 0
+                  AND NOT EXISTS (SELECT 1 FROM superseded s WHERE s.accession = t.accession
+                                     AND s.derivative = t.derivative AND s.seq = t.seq)"""
         ):
             prices[issuer][owner].append(price)
         self._medians = {
@@ -549,7 +598,7 @@ def largest_trades(
     rows = conn.execute(
         f"""SELECT {_TRADE} FROM {_TRADE_FROM}
              WHERE t.code = ? AND t.derivative = 0 AND t.shares > 0 AND t.price > 0
-               AND NOT {_SUPERSEDED}
+               AND s.by_accession IS NULL
              ORDER BY t.shares * t.price DESC LIMIT ?""",
         (code, limit * 20),
     ).fetchall()
@@ -581,15 +630,38 @@ def activity(conn: sqlite3.Connection) -> dict[int, int]:
     return counts
 
 
+def loaded_days(conn: sqlite3.Connection) -> set[str]:
+    return {row[0] for row in conn.execute("SELECT day FROM daily_log")}
+
+
+def next_day(conn: sqlite3.Connection) -> date | None:
+    """The first day the graph doesn't cover: after the newest quarter or daily top-up."""
+    ends = [date.fromisoformat(day) for day in loaded_days(conn)]
+    for (quarter,) in conn.execute("SELECT quarter FROM load_log"):
+        if re.fullmatch(r"\d{4}q[1-4]", quarter):
+            year, month = int(quarter[:4]), int(quarter[-1]) * 3
+            ends.append(date(year + month // 12, month % 12 + 1, 1) - timedelta(days=1))
+    return max(ends) + timedelta(days=1) if ends else None
+
+
 def stats(conn: sqlite3.Connection) -> dict[str, Any]:
     kinds = dict(conn.execute("SELECT kind, COUNT(*) FROM entity GROUP BY kind").fetchall())
     first, last = conn.execute("SELECT MIN(filed), MAX(filed) FROM filing").fetchone()
+
+    days, first_day, last_day = conn.execute(
+        "SELECT COUNT(*), MIN(day), MAX(day) FROM daily_log"
+    ).fetchone()
 
     def count(table: str) -> int:
         return conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
 
     return {
         "quarters": [row[0] for row in conn.execute("SELECT quarter FROM load_log ORDER BY 1")],
+        "daily_days": days,
+        "daily_first": first_day,
+        "daily_last": last_day,
+        "skipped": count("skipped"),
+        "superseded": count("superseded"),
         "companies": kinds.get("company", 0),
         "people": kinds.get("person", 0),
         "organizations": kinds.get("organization", 0),

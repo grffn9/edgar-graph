@@ -9,9 +9,10 @@ import os
 import sqlite3
 import sys
 from collections.abc import Iterator
+from datetime import UTC, date, datetime
 from pathlib import Path
 
-from edgar_graph import __version__, codes, export, load, sec, store
+from edgar_graph import __version__, codes, daily, export, load, sec, store
 
 DEFAULT_RAW = Path("data/raw")
 ENV_FILE = Path(".env")
@@ -55,6 +56,14 @@ def build_parser() -> argparse.ArgumentParser:
         "--user-agent", help=f"your name and email; overrides ${sec.USER_AGENT_ENV}"
     )
     ingest.set_defaults(handler=cmd_ingest)
+
+    update = sub.add_parser("update", help="add filings newer than the quarterly data sets")
+    update.add_argument("--since", type=date.fromisoformat, help="first day, e.g. 2026-10-01")
+    update.add_argument("--until", type=date.fromisoformat, help="last day (default: today)")
+    update.add_argument(
+        "--user-agent", help=f"your name and email; overrides ${sec.USER_AGENT_ENV}"
+    )
+    update.set_defaults(handler=cmd_update)
 
     sub.add_parser("stats", help="what's loaded").set_defaults(handler=cmd_stats)
 
@@ -128,6 +137,39 @@ def cmd_ingest(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_update(args: argparse.Namespace) -> int:
+    until = args.until or datetime.now(UTC).date()
+    with _db(args.db, create=True) as conn:
+        since = args.since or store.next_day(conn)
+        if since is None:
+            raise CliError("Nothing is loaded yet. Pass a first day, e.g. --since 2026-10-01")
+        if since > until:
+            print("Already up to date.")
+            return 0
+        client = sec.SecClient(sec.user_agent(args.user_agent))
+        quarters = set(store.stats(conn)["quarters"])
+        done = store.loaded_days(conn)
+        days = [
+            (day, url)
+            for day, url in daily.published_days(client, since, until)
+            if day.isoformat() not in done and daily.quarter_of(day) not in quarters
+        ]
+        if not days:
+            print(f"No new daily indexes from {since} to {until}.")
+            return 0
+        for day, url in days:
+            print(f"Fetching {day} ...", flush=True)
+            result = daily.load_day(
+                conn, client, day, url, lambda n, total: print(f"  {n:,} of {total:,}", flush=True)
+            )
+            unread = f", {result.skipped:,} could not be read" if result.skipped else ""
+            print(
+                f"Loaded {result.day}: {result.filings:,} filings, "
+                f"{result.transactions:,} transactions{unread}"
+            )
+    return 0
+
+
 def cmd_stats(args: argparse.Namespace) -> int:
     with _db(args.db) as conn:
         stats = store.stats(conn)
@@ -135,12 +177,20 @@ def cmd_stats(args: argparse.Namespace) -> int:
         print("Nothing loaded yet. Run: edgar-graph ingest 2026q3")
         return 0
     print(f"Quarters:      {', '.join(stats['quarters'])}")
+    if stats["daily_days"]:
+        print(
+            f"Daily top-up:  {stats['daily_days']:,} filing days from {stats['daily_first']} "
+            f"to {stats['daily_last']} ({stats['skipped']:,} filings could not be read)"
+        )
     print(f"Filings:       {stats['filings']:,} ({stats['first_filed']} to {stats['last_filed']})")
     print(f"Companies:     {stats['companies']:,}")
     print(f"People:        {stats['people']:,}")
     print(f"Organizations: {stats['organizations']:,}")
     print(f"Insider links: {stats['links']:,}")
-    print(f"Transactions:  {stats['transactions']:,}")
+    print(
+        f"Transactions:  {stats['transactions']:,} as filed, "
+        f"{stats['superseded']:,} since restated by an amendment"
+    )
     return 0
 
 
@@ -211,6 +261,7 @@ def cmd_show(args: argparse.Namespace) -> int:
             for note, on in (
                 ("10b5-1 plan", trade.plan_10b5_1 == 1),
                 ("amended", trade.amended),
+                (f"restated by {trade.superseded_by}", trade.superseded_by is not None),
                 (f"derivative: {trade.security}", trade.derivative),
                 ("unusual price, check the filing", check.status(trade) == "unusual"),
             )

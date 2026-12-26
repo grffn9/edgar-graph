@@ -30,7 +30,10 @@ def ref(entity: store.Entity) -> list[Any]:
 
 
 def trade_json(trade: store.Trade, check: store.PriceCheck) -> dict[str, Any]:
-    flags = {"odd": 1} if check.status(trade) == "unusual" else {}
+    flags: dict[str, Any] = {"odd": 1} if check.status(trade) == "unusual" else {}
+    if trade.superseded_by:
+        flags["by"] = trade.superseded_by
+        flags["by_url"] = store.filing_url(trade.issuer.cik, trade.superseded_by)
     return {
         **flags,
         "date": trade.date,
@@ -69,6 +72,7 @@ def entity_json(
     conn: sqlite3.Connection, entity: store.Entity, check: store.PriceCheck
 ) -> dict[str, Any]:
     links = store.links(conn, entity.cik)
+    restated = store.superseded_count(conn, entity.cik)
     trades, total = store.transactions(conn, entity.cik, limit=TRADES_PER_ENTITY)
     hood = store.neighborhood(conn, entity, links)
     rings = [(entity, 0)] + [(e, 1) for e in hood.ring1] + [(e, 2) for e in hood.ring2]
@@ -82,6 +86,7 @@ def entity_json(
         "links": [link_json(link) for link in links],
         "tx": [trade_json(trade, check) for trade in trades],
         "tx_total": total,
+        "tx_restated": restated,
         "graph": {
             "nodes": [
                 {"id": e.cik, "label": e.display, "kind": e.kind, "ring": ring} for e, ring in rings

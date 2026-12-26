@@ -88,6 +88,7 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-sp
 td:first-child, td.src { white-space: nowrap; }
 .pos { color: var(--buy); }
 .neg { color: var(--sell); }
+tr.restated td:not(:nth-last-child(-n+2)) { opacity: 0.55; }
 .code { white-space: nowrap; }
 .code b { font-family: var(--mono); }
 .code .security { display: block; color: var(--muted); font-size: 0.8rem; white-space: normal; }
