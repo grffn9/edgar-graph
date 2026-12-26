@@ -122,7 +122,7 @@ def add_filing(rows: Rows, submission: str, accession: str, filed: str) -> None:
     match = _OWNERSHIP_XML.search(submission)
     if not match:
         raise FilingError("no ownership XML")
-    if "<!DOCTYPE" in submission or "<!ENTITY" in submission:
+    if "<!DOCTYPE" in match.group(0) or "<!ENTITY" in match.group(0):
         raise FilingError("declares XML entities")
     try:
         root = ET.fromstring(match.group(0))
@@ -182,7 +182,7 @@ def add_filing(rows: Rows, submission: str, accession: str, filed: str) -> None:
 def _number(text: str) -> float | None:
     """The XML allows 4 decimals and the data sets keep 2, so both routes must store 2."""
     value = load.number(text)
-    if value is None:
+    if value is None or abs(value) >= 1e15:  # beyond any real share count or price
         return None
     return float(Decimal(repr(value)).quantize(Decimal("0.01"), ROUND_HALF_UP))
 

@@ -4,7 +4,7 @@ The first slice of phase 2. It adds insider filings newer than the last quarterl
 
 ## Import
 
-`edgar-graph update` starts the day after the newest loaded quarter or day.
+`edgar-graph update` starts the day after the newest loaded quarter and skips days it already has.
 
 1. Read the quarter folder's `index.json` and take only the days it lists. Weekends and holidays have no index, and asking for one can return 403, which looks like a refusal.
 2. Read each day's `master.YYYYMMDD.idx` and keep Forms 3, 4, 5 and their amendments. The index repeats a filing for its issuer and each owner, so rows are merged by accession.
@@ -23,7 +23,7 @@ Loading that quarter's data set later deletes the daily rows and uses the SEC's 
 
 ## Amended trades
 
-After every load, `superseded` records each trade that a later amendment restates. The amendment must cover the same company and share an owner CIK, and the row must have the same date, code and table, with the same shares or the same price. If the amendment repeats one row exactly, only that row is marked. This is the rule the largest-trade lists already used, now computed once.
+After every load, `superseded` records each trade that a later amendment restates. The amendment must cover the same company and share an owner CIK, and the row must have the same date, code and table, with the same shares or the same price. If the amendment repeats one row exactly, only that row is marked. Otherwise the amended row must have only one candidate in the earlier filing; with several, none is marked. A price of 0 never counts as a match, since grants usually have one.
 
 Both rows stay visible. The earlier one is greyed and marked "possibly restated" with a link to the amendment. It is left out of the largest-trade lists and the price check.
 

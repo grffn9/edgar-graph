@@ -1,5 +1,6 @@
 """The daily top-up, tested with invented filings in the layout EDGAR documents."""
 
+import http.client
 import json
 import urllib.error
 from datetime import date
@@ -138,7 +139,7 @@ def test_bad_filings_are_skipped_and_recorded(db):
             2: "<SEC-DOCUMENT>no xml here",
             3: submission(issuer=""),
             4: submission(owner="n/a"),
-            5: submission().replace("<ownershipDocument>", "<!DOCTYPE x><ownershipDocument>"),
+            5: submission().replace("<issuer>", "<!DOCTYPE x><issuer>"),
             6: 404,
             7: nan,
         }
@@ -185,6 +186,41 @@ def test_an_amendment_marks_the_trade_it_restates_and_nothing_else(db):
     assert (100, 12.5) not in [(t.shares, t.price) for t in store.largest_trades(db, "S")]
 
 
+def test_an_ambiguous_amendment_marks_nothing(db):
+    lots = trade(shares="100", price="10").replace("</nonDerivativeTable>", "") + trade(
+        shares="200", price="10"
+    ).replace("<nonDerivativeTable>", "")
+    amended = submission("4/A", trade(shares="150", price="10"))
+    client, _, _ = fake_day({1: submission(body=lots), 2: amended}, {2: "4/A"})
+    daily.load_day(db, client, DAY, INDEX)
+    assert store.superseded_count(db, JANE) == 0
+
+
+def test_a_web_page_attached_to_a_filing_does_not_block_it(db):
+    client, _, _ = fake_day({1: submission() + "<!DOCTYPE html><p>Power of attorney</p>"})
+    assert daily.load_day(db, client, DAY, INDEX).skipped == 0
+
+
+def test_absurd_numbers_are_dropped_not_fatal(db):
+    client, _, _ = fake_day({1: submission(body=trade(price="1e30"))})
+    daily.load_day(db, client, DAY, INDEX)
+    assert store.transactions(db, JANE)[0][0].price is None
+
+
+def test_a_dropped_connection_is_a_sec_error():
+    def opener(request, timeout):
+        raise http.client.RemoteDisconnected("gone")
+
+    client = sec.SecClient("Jane Doe jane@example.com", min_interval=0, opener=opener)
+    with pytest.raises(sec.SecError, match="broke"):
+        client.get(INDEX)
+
+
+def test_a_gap_left_by_since_is_filled_later(db):
+    db.execute("INSERT INTO daily_log VALUES ('2026-12-01')")
+    assert store.next_day(db) == DAY
+
+
 def test_the_quarterly_data_set_replaces_daily_rows(db, tmp_path):
     client, _, _ = fake_day({1: submission(), 2: "junk"})
     daily.load_day(db, client, DAY, INDEX)
@@ -195,7 +231,7 @@ def test_the_quarterly_data_set_replaces_daily_rows(db, tmp_path):
 
 
 def test_graphs_made_before_this_version_get_their_amendments_matched(db, db_path):
-    db.executescript("DROP TABLE superseded")
+    db.executescript("DELETE FROM superseded; PRAGMA user_version = 0")
     conn = store.connect(db_path)
     assert store.superseded_count(conn, GLOBEX) == 1
     conn.close()

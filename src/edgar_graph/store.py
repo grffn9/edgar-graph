@@ -12,13 +12,14 @@ import statistics
 from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
-from datetime import date, timedelta
+from datetime import date
 from itertools import batched
 from pathlib import Path
 from typing import Any
 
 from edgar_graph.names import ticker_symbols
 
+DERIVED_VERSION = 1  # raise it when rebuild_derived changes, so old graphs are recomputed
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS entity (
     cik       INTEGER PRIMARY KEY,
@@ -178,28 +179,31 @@ _TRADES_OF = """
 t.accession IN (SELECT accession FROM filing WHERE issuer_cik = :cik
                 UNION SELECT accession FROM role WHERE owner_cik = :cik)
 """
-# True for a trade that a later amendment by the same filer restates: same company, date and code,
-# and the same shares or price. If the amended row repeats a row of this filing exactly, it only
-# supersedes that row, not its neighbours at the same price.
+# Trades that a later amendment sharing an owner appears to restate: same company, date and code,
+# and the same shares or price. If the amended row repeats a row of the filing exactly, it only
+# supersedes that row. Otherwise it must have a single candidate: with several, nothing is marked.
+# It starts from the few amendments; CROSS JOIN keeps SQLite from starting anywhere else.
 _REBUILD_SUPERSEDED = """
 INSERT INTO superseded (accession, derivative, seq, by_accession)
-SELECT * FROM (SELECT t.accession, t.derivative, t.seq, (
-    SELECT fa.accession FROM filing fa JOIN txn a ON a.accession = fa.accession
-     WHERE fa.issuer_cik = f.issuer_cik AND fa.form LIKE '%/A'
-       AND (fa.filed, fa.accession) > (f.filed, f.accession)
-       AND a.derivative = t.derivative AND a.date = t.date AND a.code = t.code
-       AND (a.shares = t.shares OR a.price = t.price)
+SELECT accession, derivative, seq, substr(MAX(latest), 11) FROM (
+    SELECT t.accession, t.derivative, t.seq, fa.filed || fa.accession AS latest
+      FROM filing fa
+      CROSS JOIN role ra ON ra.accession = fa.accession
+      CROSS JOIN role r ON r.owner_cik = ra.owner_cik
+      CROSS JOIN filing f ON f.accession = r.accession AND f.issuer_cik = fa.issuer_cik
+           AND (fa.filed, fa.accession) > (f.filed, f.accession)
+      CROSS JOIN txn t ON t.accession = f.accession
+      CROSS JOIN txn a ON a.accession = fa.accession AND a.derivative = t.derivative
+           AND a.date = t.date AND a.code = t.code
+           AND (a.shares = t.shares OR (a.price = t.price AND a.price > 0))
+     WHERE fa.form LIKE '%/A'
        AND ((a.shares = t.shares AND a.price = t.price)
             OR NOT EXISTS (SELECT 1 FROM txn same
                             WHERE same.accession = t.accession AND same.derivative = a.derivative
-                              AND same.date = a.date AND same.code = a.code
-                              AND same.shares = a.shares AND same.price = a.price))
-       AND EXISTS (SELECT 1 FROM role ra JOIN role r ON r.owner_cik = ra.owner_cik
-                    WHERE ra.accession = fa.accession AND r.accession = f.accession)
-     ORDER BY fa.filed DESC, fa.accession DESC LIMIT 1) AS by_accession
-  FROM txn t JOIN filing f ON f.accession = t.accession
- WHERE f.issuer_cik IN (SELECT issuer_cik FROM filing WHERE form LIKE '%/A'))
- WHERE by_accession IS NOT NULL
+                              AND same.seq <> t.seq AND same.date = a.date AND same.code = a.code
+                              AND (same.shares = a.shares
+                                   OR (same.price = a.price AND a.price > 0)))))
+ GROUP BY accession, derivative, seq
 """
 ROLE_LABELS = (
     ("director", "Director"),
@@ -294,13 +298,12 @@ def connect(path: str | Path) -> sqlite3.Connection:
         Path(path).parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(path)
     conn.row_factory = sqlite3.Row
-    upgrade = conn.execute(
-        "SELECT COUNT(*) FROM sqlite_master WHERE name IN ('filing', 'superseded')"
-    ).fetchone()[0]
     conn.executescript(SCHEMA)
-    if upgrade == 1:  # a graph made before amendments were matched at load time
-        with conn:
+    if conn.execute("PRAGMA user_version").fetchone()[0] < DERIVED_VERSION:
+        with conn:  # a graph made under an older matching rule, or an interrupted upgrade
+            conn.execute("BEGIN")
             rebuild_derived(conn)
+            conn.execute(f"PRAGMA user_version = {DERIVED_VERSION}")
     return conn
 
 
@@ -635,13 +638,18 @@ def loaded_days(conn: sqlite3.Connection) -> set[str]:
 
 
 def next_day(conn: sqlite3.Connection) -> date | None:
-    """The first day the graph doesn't cover: after the newest quarter or daily top-up."""
-    ends = [date.fromisoformat(day) for day in loaded_days(conn)]
+    """Where a top-up starts: after the newest quarter, or the first daily day without one.
+
+    Days already loaded are skipped by the caller, so a gap left by --since gets filled.
+    """
+    ends = []
     for (quarter,) in conn.execute("SELECT quarter FROM load_log"):
         if re.fullmatch(r"\d{4}q[1-4]", quarter):
             year, month = int(quarter[:4]), int(quarter[-1]) * 3
-            ends.append(date(year + month // 12, month % 12 + 1, 1) - timedelta(days=1))
-    return max(ends) + timedelta(days=1) if ends else None
+            ends.append(date(year + month // 12, month % 12 + 1, 1))
+    if ends:
+        return max(ends)
+    return min((date.fromisoformat(day) for day in loaded_days(conn)), default=None)
 
 
 def stats(conn: sqlite3.Connection) -> dict[str, Any]:

@@ -16,6 +16,7 @@ from edgar_graph import __version__, codes, daily, export, load, sec, store
 
 DEFAULT_RAW = Path("data/raw")
 ENV_FILE = Path(".env")
+MAX_DEFAULT_DAYS = 120  # further back, quarterly data sets are far kinder to sec.gov
 
 
 class CliError(Exception):
@@ -146,6 +147,11 @@ def cmd_update(args: argparse.Namespace) -> int:
         if since > until:
             print("Already up to date.")
             return 0
+        if not args.since and (until - since).days > MAX_DEFAULT_DAYS:
+            raise CliError(
+                f"The loaded data ends before {since}. Load newer quarters first with "
+                "`edgar-graph ingest`, or pass --since to choose a first day"
+            )
         client = sec.SecClient(sec.user_agent(args.user_agent))
         quarters = set(store.stats(conn)["quarters"])
         done = store.loaded_days(conn)
