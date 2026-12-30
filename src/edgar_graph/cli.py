@@ -11,7 +11,7 @@ import sys
 from collections.abc import Iterator
 from pathlib import Path
 
-from edgar_graph import __version__, codes, export, formd, load, sec, store
+from edgar_graph import __version__, codes, companies, export, formd, load, sec, store
 
 DEFAULT_RAW = Path("data/raw")
 ENV_FILE = Path(".env")
@@ -66,6 +66,19 @@ def build_parser() -> argparse.ArgumentParser:
         "--user-agent", help=f"your name and email; overrides ${sec.USER_AGENT_ENV}"
     )
     ingest_d.set_defaults(handler=cmd_ingest_formd)
+
+    details = sub.add_parser(
+        "companies", help="add former names, tickers and industry from the SEC's submissions file"
+    )
+    details.add_argument("--file", type=Path, help="load a submissions.zip you already have")
+    details.add_argument("--refresh", action="store_true", help="download it again (over 1 GB)")
+    details.add_argument(
+        "--data-dir", type=Path, default=DEFAULT_RAW, help="download cache (default: %(default)s)"
+    )
+    details.add_argument(
+        "--user-agent", help=f"your name and email; overrides ${sec.USER_AGENT_ENV}"
+    )
+    details.set_defaults(handler=cmd_companies)
 
     sub.add_parser("stats", help="what's loaded").set_defaults(handler=cmd_stats)
 
@@ -170,6 +183,31 @@ def cmd_ingest_formd(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_companies(args: argparse.Namespace) -> int:
+    path = args.file or args.data_dir / "submissions.zip"
+    if args.file and args.refresh:
+        raise CliError("Pass --file or --refresh, not both")
+    if args.file and not path.is_file():
+        raise CliError(f"No such file: {path}")
+    with _db(args.db, need_data=True) as conn:
+        if args.refresh or not path.is_file():
+            client = sec.SecClient(sec.user_agent(args.user_agent))
+            print("Downloading submissions.zip from sec.gov (over 1 GB) ...", flush=True)
+            path = sec.download_submissions(client, args.data_dir)
+        elif not args.file:
+            print(f"Using {path}, downloaded earlier. Pass --refresh for a new one.")
+        result = companies.load_companies(conn, path)
+    print(
+        f"Loaded details of {result.companies:,} companies, "
+        f"with {result.former_names:,} former names"
+    )
+    if result.missing:
+        print(f"Not in the file: {result.missing:,} companies")
+    if result.unreadable:
+        print(f"Not readable:    {result.unreadable:,} companies, left without details")
+    return 0
+
+
 def cmd_stats(args: argparse.Namespace) -> int:
     with _db(args.db) as conn:
         stats = store.stats(conn)
@@ -198,18 +236,27 @@ def cmd_stats(args: argparse.Namespace) -> int:
 def cmd_search(args: argparse.Namespace) -> int:
     with _db(args.db, need_data=True) as conn:
         found = store.search(conn, args.text, args.limit)
-    if not found:
+        listed = {entity.cik for entity, _ in found}
+        former = [
+            (entity, name)
+            for entity, name in companies.search_former(conn, args.text, args.limit)
+            if entity.cik not in listed
+        ][: max(0, args.limit - len(found))]
+    if not found and not former:
         print(f"No company, person or fund matches '{args.text}'.")
         return 0
     for entity, filings in found:
         name = _cut(entity.label(), 48)
         print(f"{entity.cik:>10}  {entity.kind:<12}  {name:<48}  {filings:,} filings")
+    for entity, was in former:
+        name = _cut(entity.label(), 48)
+        print(f"{entity.cik:>10}  {entity.kind:<12}  {name:<48}  formerly {was}")
     return 0
 
 
 def cmd_show(args: argparse.Namespace) -> int:
     with _db(args.db, need_data=True) as conn:
-        entity = store.resolve(conn, args.entity)
+        entity = store.resolve(conn, args.entity) or companies.resolve_former(conn, args.entity)
         if entity is None:
             raise CliError(
                 f"No company, person or fund matches '{args.entity}'. "
@@ -220,11 +267,14 @@ def cmd_show(args: argparse.Namespace) -> int:
         trades, total = store.transactions(conn, entity.cik, limit=args.limit)
         check = store.PriceCheck(conn)
         offerings = formd.describe(conn, entity.cik)
+        profile = companies.profile(conn, entity)
 
     print(entity.label())
     print(f"{entity.kind}, SEC CIK {entity.cik}, {entity.edgar_url}")
     if entity.name != entity.display:
         print(f"Name as filed: {entity.name}")
+    if profile:
+        _print_profile(profile)
     for heading, direction in (("Insiders", "insider"), ("Insider of", "insider_of")):
         rows = [link for link in links if link.direction == direction]
         if rows:
@@ -316,6 +366,19 @@ def _db(path: Path, create: bool = False, need_data: bool = False) -> Iterator[s
         yield conn
     finally:
         conn.close()
+
+
+def _print_profile(profile: companies.Profile) -> None:
+    if profile.industry or profile.sic:
+        code = f" (SIC {profile.sic})" if profile.sic else ""
+        print(f"Industry: {profile.industry or 'not described'}{code}")
+    if profile.listings:
+        listed = (f"{ticker} ({where})" if where else ticker for ticker, where in profile.listings)
+        print(f"Listed as: {', '.join(listed)}")
+    if profile.former:
+        print(f"\nFormer names ({len(profile.former)})")
+    for name in profile.former:
+        print(f"  {name.name:<44}  {name.first or '?'} to {name.last or '?'}")
 
 
 def _via(hood: store.Neighborhood) -> dict[int, list[str]]:

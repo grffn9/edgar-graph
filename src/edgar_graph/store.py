@@ -81,6 +81,24 @@ CREATE TABLE IF NOT EXISTS load_log (
     owners       INTEGER NOT NULL,
     transactions INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS company_detail (  -- this and the next two: see companies.py
+    cik      INTEGER PRIMARY KEY,
+    sic      TEXT,  -- Standard Industrial Classification code
+    industry TEXT   -- the SEC's description of that code
+);
+CREATE TABLE IF NOT EXISTS company_listing (
+    cik      INTEGER NOT NULL,
+    ticker   TEXT NOT NULL,
+    exchange TEXT,
+    UNIQUE (cik, ticker)
+);
+CREATE TABLE IF NOT EXISTS former_name (
+    cik   INTEGER NOT NULL,
+    name  TEXT NOT NULL,
+    first TEXT,  -- dates as the SEC gives them
+    last  TEXT
+);
+CREATE INDEX IF NOT EXISTS former_name_cik ON former_name (cik);
 CREATE INDEX IF NOT EXISTS filing_issuer ON filing (issuer_cik);
 CREATE INDEX IF NOT EXISTS filing_quarter ON filing (quarter);
 CREATE INDEX IF NOT EXISTS role_owner ON role (owner_cik);

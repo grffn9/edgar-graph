@@ -333,6 +333,7 @@
         el("p", { class: "summary" }, summary(e, insiders, insiderOf)),
         el("p", { class: "muted small" }, `SEC CIK ${e.cik} · `, external(e.edgar, "All of its filings on sec.gov")),
       ),
+      companyDetails(e.profile),
       connections(e),
       insiders.length
         ? section(
@@ -359,50 +360,75 @@
     );
   }
 
+  // ---------- facts in a two-column table ----------
+
+  function factRow(label, ...value) {
+    return el("tr", {}, el("th", { scope: "row" }, label), el("td", {}, value));
+  }
+
+  function factTable(...rows) {
+    return el("div", { class: "table-wrap facts" }, el("table", {}, el("tbody", {}, rows)));
+  }
+
+  // ---------- company details (from the SEC's submissions file) ----------
+
+  function companyDetails(profile) {
+    if (!profile) return null;
+    const { sic, industry, listings, former } = profile;
+    const listed = listings.map(([ticker, exchange]) => (exchange ? `${ticker} (${exchange})` : ticker));
+    const rows = [
+      industry || sic ? factRow("Industry", industry || "Not described", sic ? ` (SIC code ${sic})` : null) : null,
+      listed.length ? factRow("Listed as", listed.join(", ")) : null,
+      former.length
+        ? factRow(
+            former.length > 1 ? "Former names" : "Former name",
+            former.map(([name, first, last]) =>
+              el("div", {}, name, el("span", { class: "muted small" }, ` ${first || "?"} to ${last || "?"}`)),
+            ),
+          )
+        : null,
+    ].filter(Boolean);
+    if (!rows.length) return null;
+    return section(
+      "Company details",
+      "From the SEC's own record of the company, not from insider filings. Dates are the ones the SEC gives for each name.",
+      factTable(rows),
+    );
+  }
+
   // ---------- private offerings (Form D) ----------
 
   function offeringSection(e) {
     if (!e.offerings) return null;
     const total = e.offerings_total;
     const source = (n) => external(n.url, `Form ${n.form}`, `SEC filing ${n.acc}`);
-    const row = (label, ...value) => el("tr", {}, el("th", { scope: "row" }, label), el("td", {}, value));
     const person = ([name, roles, note]) =>
       el("li", {}, name, el("span", { class: "muted" }, ` — ${[...roles, note].filter(Boolean).join(", ") || "role not given"}`));
     const card = (o) => {
       const goal = o.indefinite ? "Indefinite" : o.amount == null ? "Not given" : fmtMoney.format(o.amount);
       const people = el("ul", { class: "people" }, o.people.map(person));
-      return el(
-        "div",
-        { class: "table-wrap offering" },
-        el(
-          "table",
-          {},
-          el(
-            "tbody",
-            {},
-            row("Latest notice", `${o.filed} · `, source(o)),
-            row("Amount offered", goal),
-            row("Sold so far", o.sold == null ? "Not given" : fmtMoney.format(o.sold)),
-            row("First sale", o.first_sale || (o.yet ? "Yet to occur" : "Not given")),
-            o.investors != null ? row("Investors so far", fmtCount.format(o.investors)) : null,
-            o.minimum ? row("Minimum investment", fmtMoney.format(o.minimum)) : null,
-            o.industry ? row("Industry or fund type", o.industry) : null,
-            o.securities.length ? row("Securities", o.securities.join(", ")) : null,
-            o.exemptions.length ? row("Exemption claimed", o.exemptions.join(", ")) : null,
-            o.with.length ? row("Issued with", joined(o.with.map(entityLink))) : null,
-            o.people.length
-              ? row(
-                  "Related persons",
-                  o.people.length > 8
-                    ? el("details", {}, el("summary", {}, plural(o.people.length, "name")), people)
-                    : people,
-                )
-              : null,
-            o.earlier.length
-              ? row("Earlier notices", joined(o.earlier.map((n) => el("span", {}, `${n.filed} · `, source(n)))))
-              : null,
-          ),
-        ),
+      return factTable(
+        factRow("Latest notice", `${o.filed} · `, source(o)),
+        factRow("Amount offered", goal),
+        factRow("Sold so far", o.sold == null ? "Not given" : fmtMoney.format(o.sold)),
+        factRow("First sale", o.first_sale || (o.yet ? "Yet to occur" : "Not given")),
+        o.investors != null ? factRow("Investors so far", fmtCount.format(o.investors)) : null,
+        o.minimum ? factRow("Minimum investment", fmtMoney.format(o.minimum)) : null,
+        o.industry ? factRow("Industry or fund type", o.industry) : null,
+        o.securities.length ? factRow("Securities", o.securities.join(", ")) : null,
+        o.exemptions.length ? factRow("Exemption claimed", o.exemptions.join(", ")) : null,
+        o.with.length ? factRow("Issued with", joined(o.with.map(entityLink))) : null,
+        o.people.length
+          ? factRow(
+              "Related persons",
+              o.people.length > 8
+                ? el("details", {}, el("summary", {}, plural(o.people.length, "name")), people)
+                : people,
+            )
+          : null,
+        o.earlier.length
+          ? factRow("Earlier notices", joined(o.earlier.map((n) => el("span", {}, `${n.filed} · `, source(n)))))
+          : null,
       );
     };
     return section(
@@ -595,6 +621,13 @@
                 "notice is shown in place of the ones it amends, which stay linked under it.",
             )
           : null,
+        el(
+          "p",
+          {},
+          "A company's industry, listed tickers and former names, where shown, come from the SEC's nightly bulk file of ",
+          external("https://www.sec.gov/search-filings/edgar-application-programming-interfaces", "company submissions"),
+          ". The industry is the Standard Industrial Classification (SIC) code the SEC lists for the company.",
+        ),
         el("h2", {}, "Reading the tables"),
         el(
           "ul",
@@ -651,15 +684,23 @@
 
   // ---------- search ----------
 
+  const words = (text) => text.toLowerCase().split(/[^\p{L}\p{N}.&'-]+/u).filter(Boolean);
+  const matches = (terms, list) => terms.every((t) => list.some((w) => w.startsWith(t)));
+
   async function loadIndex() {
     if (!index) {
-      const rows = await getJSON("data/search.json");
+      const [rows, renamed] = await Promise.all([
+        getJSON("data/search.json"),
+        getJSON("data/former.json").catch(() => []), // without it, current names still work
+      ]);
+      const former = new Map(renamed.map(([cik, ...names]) => [cik, names.map((name) => ({ name, words: words(name) }))]));
       index = rows.map(([cik, display, kind, ticker]) => ({
         cik,
         display,
         kind,
         ticker,
-        words: `${display} ${ticker || ""}`.toLowerCase().split(/[^\p{L}\p{N}.&'-]+/u).filter(Boolean),
+        words: words(`${display} ${ticker || ""}`),
+        former: former.get(cik) || [],
       }));
     }
     return index;
@@ -680,7 +721,14 @@
     const rest = [];
     for (const x of list) {
       if (rest.length >= 12) break;
-      if (!exact.includes(x) && terms.every((t) => x.words.some((w) => w.startsWith(t)))) rest.push(x);
+      if (!exact.includes(x) && matches(terms, x.words)) rest.push(x);
+    }
+    // Companies that match only by a former name come after those that match by a current one.
+    for (const x of list) {
+      if (rest.length >= 12) break;
+      if (exact.includes(x) || rest.includes(x)) continue;
+      const was = x.former.find((f) => matches(terms, f.words));
+      if (was) rest.push({ ...x, was: was.name });
     }
     shown = [...exact, ...rest].slice(0, 12);
     active = shown.length ? 0 : -1;
@@ -703,6 +751,7 @@
             },
             el("span", { class: "r-name" }, x.display),
             x.ticker ? el("span", { class: "tick" }, x.ticker) : null,
+            x.was ? el("span", { class: "r-was" }, `formerly ${x.was}`) : null,
             el("span", { class: "r-kind" }, KIND[x.kind] || x.kind),
           ),
         )

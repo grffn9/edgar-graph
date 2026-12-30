@@ -3,12 +3,13 @@
 import gzip
 import os
 import re
+import shutil
 import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 USER_AGENT_ENV = "EDGAR_USER_AGENT"
 DATASET_PAGE = "https://www.sec.gov/data-research/sec-markets-data/insider-transactions-data-sets"
@@ -18,6 +19,7 @@ KNOWN_FOLDERS = (
     "https://www.sec.gov/files/datastandardsinnovation/data/insider-transactions-data-sets/",
     "https://www.sec.gov/files/structureddata/data/insider-transactions-data-sets/",
 )
+SUBMISSIONS_URL = "https://www.sec.gov/Archives/edgar/daily-index/bulkdata/submissions.zip"
 MIN_INTERVAL = 0.15  # seconds between requests: under 7 a second; the SEC allows 10
 
 _QUARTER = re.compile(r"^(\d{4})q([1-4])$")
@@ -70,15 +72,20 @@ class SecClient:
         self._open = opener
         self._last = float("-inf")
 
-    def get(self, url: str) -> bytes:
+    def get(self, url: str, sink: BinaryIO | None = None) -> bytes:
+        """Fetch a page. With a sink, stream it there instead, for files too big for memory."""
         wait = self._last + self.min_interval - time.monotonic()
         if wait > 0:
             time.sleep(wait)
+        encoding = "identity" if sink else "gzip"
         request = urllib.request.Request(
-            url, headers={"User-Agent": self.agent, "Accept-Encoding": "gzip"}
+            url, headers={"User-Agent": self.agent, "Accept-Encoding": encoding}
         )
         try:
             with self._open(request, timeout=120) as response:
+                if sink:
+                    _stream(response, sink, url)
+                    return b""
                 body = response.read()
                 if response.headers.get("Content-Encoding", "").lower() == "gzip":
                     body = gzip.decompress(body)
@@ -96,6 +103,14 @@ class SecClient:
             raise SecError(f"Could not reach sec.gov: {err.reason}") from err
         finally:
             self._last = time.monotonic()
+
+
+def _stream(response: Any, sink: BinaryIO, url: str) -> None:
+    start = sink.tell()
+    shutil.copyfileobj(response, sink, 1024 * 1024)
+    expected = response.headers.get("Content-Length")
+    if expected and sink.tell() - start != int(expected):
+        raise SecError(f"The download of {url} was cut short. Try again")
 
 
 def find_zip_link(html: str, quarter: str) -> str | None:
@@ -139,3 +154,22 @@ def download_quarter(client: SecClient, quarter: str, dest_dir: Path) -> Path:
     raise SecError(
         f"The SEC hasn't published {quarter} yet. Published quarters are listed at {DATASET_PAGE}"
     )
+
+
+def download_submissions(client: SecClient, dest_dir: Path) -> Path:
+    """Download tonight's submissions.zip (over 1 GB), replacing any earlier one when complete."""
+    dest = dest_dir / "submissions.zip"
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    partial = dest.with_suffix(".part")
+    try:
+        with partial.open("w+b") as file:
+            client.get(SUBMISSIONS_URL, sink=file)
+            file.seek(0)
+            if file.read(2) != b"PK":
+                raise SecError(
+                    f"sec.gov sent something other than a zip file for {SUBMISSIONS_URL}"
+                )
+        partial.replace(dest)
+    finally:
+        partial.unlink(missing_ok=True)
+    return dest

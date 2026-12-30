@@ -85,11 +85,20 @@ uv run edgar-graph ingest-formd 2026q3
 
 Each issuer of a Form D becomes a company or fund in the graph, which adds a page per issuer to an exported site.
 
+Optionally add each company's industry, listed tickers and former names, from the SEC's nightly bulk file of company submissions:
+
+```bash
+uv run edgar-graph companies            # downloads submissions.zip (over 1 GB) to data/raw/ once
+uv run edgar-graph companies --refresh  # downloads tonight's copy instead of reusing that one
+```
+
+It covers the companies in the graph at that moment, so run it again after loading more quarters.
+
 Look up a company, person or fund by ticker, CIK or name:
 
 ```bash
 uv run edgar-graph show AAPL        # roles, connected companies and recent transactions
-uv run edgar-graph search "cook"    # find by any part of a name or ticker
+uv run edgar-graph search "cook"    # find by any part of a name (former names too) or ticker
 uv run edgar-graph stats            # what's loaded
 ```
 
@@ -113,6 +122,8 @@ Serving public at http://127.0.0.1:8000/  (Ctrl+C to stop)
 | `sec.py` | Checks the User-Agent, spaces requests (under 7 a second; the SEC allows 10), finds and downloads a quarter's zip |
 | `load.py` | Reads the zip's tab-separated tables into SQLite in one transaction; reloading a quarter replaces it |
 | `formd.py` | Downloads, loads and queries the Form D data sets, in their own `formd_*` tables |
+| `submissions.py` | Streams the SEC's bulk `submissions.zip`, one company file at a time, without holding the file list in memory |
+| `companies.py` | Picks former names, listed tickers and industry out of it for companies in the graph, and searches former names |
 | `store.py` | Schema and graph queries: links, transactions, two-hop neighborhoods, directors on several boards, largest trades, price check |
 | `names.py` | Readable names ("COOK TIMOTHY D" becomes "Timothy D Cook"), person or organization guess, ticker cleanup |
 | `export.py` | Writes the site: the app files plus one JSON file per entity |
@@ -125,10 +136,11 @@ The graph: entities (company, person, organization) keyed by the SEC's CIK, fili
 - Facts are shown as filed, in neutral words. Transaction codes are explained, the 10b5-1 plan flag is shown, and amendments are labeled. An entity page lists an amended trade next to the original; the largest-trade lists use the amended figures only.
 - Identity is the SEC's CIK only; people are never merged by name. Readable names are a heuristic, and each entity's own page also shows the filed name.
 - Prices are typed by hand, so the largest-trade lists only include trades priced within 3× of the median price reported by at least three other filers at the same company. Each member of a joint filing counts as a filer, so this catches typing errors but isn't independent confirmation. Trades outside that range are marked "unusual price". Trades at one company with the same date, shares and price are listed once, with every filer. That is usually one block reported several times, but two separate identical trades would merge too.
-- The filings' street address columns are never stored in the graph or published. The downloaded zip in `data/raw/` still has them, and free-text remarks are kept in the database as filed but not exported.
-- Form D notices name executives, directors and promoters, but the data sets give no CIK for them. They are shown as text on the offering, never as people in the graph and never matched to anyone by name. Their addresses, and the issuers' addresses and phone numbers, are not read from the file.
+- Industry, listed tickers and former names are the SEC's own record of a company. Only companies' entries are read, never those of people or funds. A former name that differs from the current one only in case or punctuation is stored but not shown. `show` accepts an old name only if one company alone has used it; `search` lists them all.
+- Form D notices name executives, directors and promoters, but the data sets give no CIK for them. They are shown as text on the offering, never as people in the graph and never matched to anyone by name.
 - Notices of the same fundraise are shown as one offering with the latest notice's facts and links to the earlier ones. Notices are grouped when an amendment names the notice it amends (and they share an issuer), or when one issuer filed identical facts twice. An amendment that names no earlier notice is listed on its own.
 - The Form D reader follows the SEC's published [field reference](https://www.sec.gov/files/Form_D.pdf). It has been tested on invented files in that layout, not yet on a real download.
+- The filings' street address columns are never stored in the graph or published. The same goes for the addresses and phone numbers in the company file and on Form D notices. The downloaded zips in `data/raw/` still have them, and free-text remarks are kept in the database as filed but not exported.
 - Nothing here is investment advice.
 
 ## Develop
