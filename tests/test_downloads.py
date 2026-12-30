@@ -1,0 +1,133 @@
+import csv
+import json
+import sqlite3
+from contextlib import closing
+
+import pytest
+from conftest import SECRET_ADDRESS
+
+from edgar_graph import downloads
+from edgar_graph.cli import main
+
+
+def manifest(site):
+    return json.loads((site / "downloads" / "index.json").read_text(encoding="utf-8"))
+
+
+def schema(conn):
+    names = [r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")]
+    return {t: [r[1] for r in conn.execute(f"PRAGMA table_info({t})")] for t in names}
+
+
+def test_sqlite_and_csv_hold_exactly_the_listed_tables_and_columns(db, tmp_path):
+    result = downloads.write_downloads(db, tmp_path)
+    info = manifest(tmp_path)
+    folder = tmp_path / "downloads"
+    listed = {table.name: list(table.columns) for table in downloads.PUBLISHED}
+
+    assert info["generated"][:10] in info["database"]["name"]
+    assert {p.name for p in folder.iterdir()} == {p.name for p in result.files} | {"index.json"}
+    with closing(sqlite3.connect(folder / info["database"]["name"])) as copy:
+        assert schema(copy) == listed
+        for table in info["tables"]:
+            rows = copy.execute(f"SELECT * FROM {table['name']}").fetchall()
+            with (folder / table["csv"]["name"]).open(encoding="utf-8", newline="") as file:
+                header, *lines = csv.reader(file)
+            assert header == listed[table["name"]]
+            assert lines == [["" if v is None else str(v) for v in row] for row in rows]
+            source = db.execute(f"SELECT COUNT(*) FROM {table['name']}").fetchone()[0]
+            assert len(rows) == table["rows"] == source > 0
+
+
+def test_a_table_or_column_added_to_the_graph_is_not_published(db, tmp_path):
+    db.execute("CREATE TABLE secret_table (note TEXT)")
+    db.execute("ALTER TABLE entity ADD COLUMN later TEXT DEFAULT 'SECRET VALUE'")
+    downloads.write_downloads(db, tmp_path)
+    for path in (tmp_path / "downloads").iterdir():
+        data = path.read_bytes()
+        assert b"secret_table" not in data and b"SECRET VALUE" not in data
+
+
+def test_no_address_remarks_or_cusip_column_is_on_the_allow_list(db):
+    downloads.check_tables(db, downloads.PUBLISHED)
+    banned = ("street", "address", "city", "zip", "remark", "cusip")
+    for table in downloads.PUBLISHED:
+        for column in table.columns:
+            assert not any(word in column.lower() for word in banned), f"{table.name}.{column}"
+
+
+@pytest.mark.parametrize(
+    "column",
+    [
+        "remarks",
+        "RPTOWNER_STREET1",
+        "address",
+        "city",
+        "RPTOWNER_CITY",
+        "zipcode",
+        "cusip",
+        "CUSIP9",
+    ],
+)
+def test_private_columns_are_refused_even_when_listed(db, tmp_path, column):
+    db.execute(f"CREATE TABLE extra (id INTEGER, {column} TEXT)")
+    table = downloads.Table("extra", "Extra.", {"id": "ID.", column: "Private."})
+    with pytest.raises(downloads.DownloadError, match="must not be published"):
+        downloads.write_downloads(db, tmp_path, (*downloads.PUBLISHED, table))
+    assert not (tmp_path / "downloads").exists()
+
+
+def test_filers_free_text_and_addresses_are_not_in_any_file(db, tmp_path):
+    db.execute("UPDATE filing SET remarks = 'PRIVATE REMARK'")
+    db.commit()
+    downloads.write_downloads(db, tmp_path)
+    secrets = (*SECRET_ADDRESS, "PRIVATE REMARK", "Chief Financial Officer", "Common Stock")
+    for path in (tmp_path / "downloads").iterdir():
+        for secret in secrets:
+            assert secret.encode() not in path.read_bytes(), f"{secret} in {path.name}"
+
+
+@pytest.mark.parametrize(
+    ("table", "message"),
+    [
+        (downloads.Table("nope", "Missing.", {"id": "ID."}), "no table named nope"),
+        (downloads.Table("entity", "Typo.", {"cikk": "ID."}), "no column entity.cikk"),
+        (downloads.Table("entity", "Undescribed.", {"cik": " "}), "needs a description"),
+    ],
+)
+def test_mistakes_in_the_allow_list_are_reported(db, table, message):
+    with pytest.raises(downloads.DownloadError, match=message):
+        downloads.check_tables(db, (table,))
+
+
+def test_readme_and_manifest_state_columns_period_limits_and_license(db, tmp_path):
+    downloads.write_downloads(db, tmp_path)
+    info = manifest(tmp_path)
+    readme = (tmp_path / "downloads" / info["readme"]["name"]).read_text(encoding="utf-8")
+
+    assert info["quarters"] == ["2026q3"]
+    assert "2026q3, filed 2026-08-05 to 2026-09-02" in readme
+    assert "No license stated yet" in readme and info["license"] in readme
+    for limit in downloads.LIMITS:
+        assert limit in readme and limit in info["limits"]
+    for table, listed in zip(downloads.PUBLISHED, info["tables"], strict=True):
+        assert listed["columns"] == table.columns
+        for column, meaning in table.columns.items():
+            assert column in readme and meaning in readme
+
+
+def test_rebuilding_replaces_todays_files_and_keeps_earlier_ones(db, tmp_path):
+    downloads.write_downloads(db, tmp_path)
+    folder = tmp_path / "downloads"
+    earlier = folder / "edgar-graph-2020-01-01.sqlite"
+    earlier.write_bytes(b"")
+    downloads.write_downloads(db, tmp_path, (downloads.ENTITY,))
+    assert earlier.exists()
+    assert [path.name[-10:] for path in folder.glob("*.csv")] == ["entity.csv"]
+
+
+def test_downloads_command(capsys, tmp_path, db_path):
+    site = tmp_path / "site"
+    assert main(["--db", str(db_path), "downloads", str(site)]) == 0
+    assert "Wrote 7 files" in capsys.readouterr().out
+    assert manifest(site)["tables"][0]["name"] == "entity"

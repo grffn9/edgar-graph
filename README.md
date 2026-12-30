@@ -94,6 +94,16 @@ $ uv run edgar-graph serve public
 Serving public at http://127.0.0.1:8000/  (Ctrl+C to stop)
 ```
 
+Add open-data downloads to the site (optional):
+
+```bash
+uv run edgar-graph downloads public
+```
+
+This writes `public/downloads/`: a dated SQLite file, a CSV of each table, and a README that describes every column, the loaded period and the known limits. The site's About page links them once they exist. Run it again after loading more data; earlier days' files stay until you delete them.
+
+Only the tables and columns in the `PUBLISHED` list in `downloads.py` are written: `entity`, `filing`, `role`, `txn` and `link`. To publish another table, describe it as a `Table` and add it to that list. Free text typed by filers (remarks, officer titles, security names) is left out. No license is stated yet for the data.
+
 ## Publish
 
 `public/` is plain static files, so any static host works: GitHub Pages, Netlify or a storage bucket. One quarter is about 28,000 files and 120 MB. Some free hosts cap the number of files (Cloudflare Pages allows 20,000), so check before loading many quarters.
@@ -107,6 +117,7 @@ Serving public at http://127.0.0.1:8000/  (Ctrl+C to stop)
 | `store.py` | Schema and graph queries: links, transactions, two-hop neighborhoods, directors on several boards, largest trades, price check |
 | `names.py` | Readable names ("COOK TIMOTHY D" becomes "Timothy D Cook"), person or organization guess, ticker cleanup |
 | `export.py` | Writes the site: the app files plus one JSON file per entity |
+| `downloads.py` | Writes the dated SQLite and CSV files from an explicit list of tables and columns |
 | `site/` | `index.html`, `app.js`, `style.css`, with no frameworks and no CDNs |
 
 The graph: entities (company, person, organization) keyed by the SEC's CIK, filings, per-filing roles (director, officer, 10% owner, other), transactions, and a `link` table that rolls roles up per insider and company with first and last filing dates. `data/edgar-graph.db` is ordinary SQLite, so any SQLite tool can query it.
@@ -116,7 +127,7 @@ The graph: entities (company, person, organization) keyed by the SEC's CIK, fili
 - Facts are shown as filed, in neutral words. Transaction codes are explained, the 10b5-1 plan flag is shown, and amendments are labeled. An entity page lists an amended trade next to the original; the largest-trade lists use the amended figures only.
 - Identity is the SEC's CIK only; people are never merged by name. Readable names are a heuristic, and each entity's own page also shows the filed name.
 - Prices are typed by hand, so the largest-trade lists only include trades priced within 3× of the median price reported by at least three other filers at the same company. Each member of a joint filing counts as a filer, so this catches typing errors but isn't independent confirmation. Trades outside that range are marked "unusual price". Trades at one company with the same date, shares and price are listed once, with every filer. That is usually one block reported several times, but two separate identical trades would merge too.
-- The filings' street address columns are never stored in the graph or published. The downloaded zip in `data/raw/` still has them, and free-text remarks are kept in the database as filed but not exported.
+- The filings' street address columns are never stored in the graph or published. The downloaded zip in `data/raw/` still has them, and free-text remarks are kept in the database as filed but not exported to the site or the downloads.
 - Nothing here is investment advice.
 
 ## Develop
