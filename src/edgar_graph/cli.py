@@ -8,17 +8,22 @@ import io
 import os
 import sqlite3
 import sys
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from datetime import date
 from pathlib import Path
 
 from edgar_graph import (
     __version__,
     codes,
     companies,
+    datasette,
     downloads,
+    events,
     export,
+    financials,
     formd,
     load,
+    outside,
     rss,
     sec,
     store,
@@ -85,6 +90,37 @@ def build_parser() -> argparse.ArgumentParser:
     _add_download_options(details)
     details.set_defaults(handler=cmd_companies)
 
+    ingest_events = sub.add_parser(
+        "events", help="add company events (Form 8-K item codes) from the same submissions file"
+    )
+    ingest_events.add_argument("--file", type=Path, help="load a submissions.zip you already have")
+    ingest_events.add_argument(
+        "--refresh", action="store_true", help="download it again (over 1 GB)"
+    )
+    _add_download_options(ingest_events)
+    ingest_events.set_defaults(handler=cmd_events)
+
+    money = sub.add_parser(
+        "financials", help="add annual revenue, net income and shares outstanding (XBRL)"
+    )
+    money.add_argument("--file", type=Path, help="load a companyfacts.zip you already have")
+    money.add_argument("--refresh", action="store_true", help="download it again (over 1 GB)")
+    _add_download_options(money)
+    money.set_defaults(handler=cmd_financials)
+
+    for name, handler, about in (
+        ("wikidata", cmd_wikidata, "add Wikidata items and legal entity IDs, matched by CIK only"),
+        ("gleif", cmd_gleif, "add parent companies from GLEIF (run `wikidata` first)"),
+    ):
+        extra = sub.add_parser(name, help=about)
+        extra.add_argument("--file", type=Path, help="load a file you already have")
+        extra.add_argument("--refresh", action="store_true", help="download it again")
+        extra.add_argument("--data-dir", type=Path, default=DEFAULT_RAW, help="download cache")
+        extra.add_argument(
+            "--contact", help="web address or email to send with the download (default: none)"
+        )
+        extra.set_defaults(handler=handler)
+
     sub.add_parser("stats", help="what's loaded").set_defaults(handler=cmd_stats)
 
     search = sub.add_parser("search", help="find companies, people and funds")
@@ -95,6 +131,11 @@ def build_parser() -> argparse.ArgumentParser:
     show = sub.add_parser("show", help="one entity: roles, connections and recent transactions")
     show.add_argument("entity", help="CIK, ticker or exact name")
     show.add_argument("--limit", type=int, default=10, help="transactions to list")
+    show.add_argument(
+        "--as-of",
+        metavar="YYYY-MM-DD",
+        help="count only filings made on or before this date (the filing date, not the trade date)",
+    )
     show.set_defaults(handler=cmd_show)
 
     exp = sub.add_parser("export", help="write the public static site")
@@ -111,6 +152,17 @@ def build_parser() -> argparse.ArgumentParser:
     down = sub.add_parser("downloads", help="write dated SQLite and CSV files for the site to link")
     down.add_argument("out", nargs="?", type=Path, default=Path("public"), help="the site's folder")
     down.set_defaults(handler=cmd_downloads)
+
+    explore = sub.add_parser(
+        "datasette", help="prepare the downloads for Datasette, which adds queries in the browser"
+    )
+    explore.add_argument(
+        "site", nargs="?", type=Path, default=Path("public"), help="the folder with downloads/"
+    )
+    explore.add_argument(
+        "--out", type=Path, default=Path("data/datasette"), help="default: %(default)s"
+    )
+    explore.set_defaults(handler=cmd_datasette)
 
     serve = sub.add_parser("serve", help="preview an exported site on this computer")
     serve.add_argument("dir", nargs="?", type=Path, default=Path("public"))
@@ -200,19 +252,8 @@ def cmd_ingest_formd(args: argparse.Namespace) -> int:
 
 
 def cmd_companies(args: argparse.Namespace) -> int:
-    path = args.file or args.data_dir / "submissions.zip"
-    if args.file and args.refresh:
-        raise CliError("Pass --file or --refresh, not both")
-    if args.file and not path.is_file():
-        raise CliError(f"No such file: {path}")
     with _db(args.db, need_data=True) as conn:
-        if args.refresh or not path.is_file():
-            client = sec.SecClient(sec.user_agent(args.user_agent))
-            print("Downloading submissions.zip from sec.gov (over 1 GB) ...", flush=True)
-            path = sec.download_submissions(client, args.data_dir)
-        elif not args.file:
-            print(f"Using {path}, downloaded earlier. Pass --refresh for a new one.")
-        result = companies.load_companies(conn, path)
+        result = companies.load_companies(conn, _sec_file(args, sec.SUBMISSIONS_URL))
     print(
         f"Loaded details of {result.companies:,} companies, "
         f"with {result.former_names:,} former names"
@@ -224,15 +265,119 @@ def cmd_companies(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_events(args: argparse.Namespace) -> int:
+    with _db(args.db, need_data=True) as conn:
+        result = events.load_events(conn, _sec_file(args, sec.SUBMISSIONS_URL))
+    print(f"Loaded events from {result.filings:,} Form 8-Ks of {result.companies:,} companies")
+    if result.missing:
+        print(f"Not in the file: {result.missing:,} companies")
+    if result.unreadable:
+        print(f"Not readable:    {result.unreadable:,} lists of filings, skipped")
+    return 0
+
+
+def cmd_financials(args: argparse.Namespace) -> int:
+    with _db(args.db, need_data=True) as conn:
+        result = financials.load_financials(conn, _sec_file(args, sec.COMPANYFACTS_URL))
+    print(f"Loaded {result.figures:,} annual figures of {result.companies:,} companies")
+    if result.without:
+        print(f"No such figures: {result.without:,} companies")
+    if result.missing:
+        print(f"Not in the file: {result.missing:,} companies")
+    if result.unreadable:
+        print(f"Not readable:    {result.unreadable:,} companies, left without figures")
+    return 0
+
+
+def cmd_wikidata(args: argparse.Namespace) -> int:
+    with _db(args.db, need_data=True) as conn:
+        path = _source_file(
+            args,
+            outside.WIKIDATA_FILE,
+            "query.wikidata.org",
+            lambda: outside.download_wikidata(args.data_dir, args.contact),
+        )
+        result = outside.load_wikidata(conn, path)
+    print(f"Linked {result.items:,} entities to Wikidata, {result.leis:,} with a legal entity ID")
+    for count, why in (
+        (result.shared, "CIKs that several Wikidata items share"),
+        (result.mismatched, "CIKs that are a person in only one of the two sources"),
+        (result.doubtful_leis, "legal entity IDs with no source or no one-to-one match"),
+    ):
+        if count:
+            print(f"Left out: {count:,} {why}")
+    return 0
+
+
+def cmd_gleif(args: argparse.Namespace) -> int:
+    with _db(args.db, need_data=True) as conn:
+        if not conn.execute("SELECT 1 FROM wikidata_item WHERE lei IS NOT NULL").fetchone():
+            raise CliError("No legal entity IDs loaded yet. Run: edgar-graph wikidata")
+        path = _source_file(
+            args,
+            outside.GLEIF_FILE,
+            "gleif.org",
+            lambda: outside.download_gleif(args.data_dir, args.contact),
+        )
+        result = outside.load_gleif(conn, path)
+    print(f"Loaded {result.parents:,} parents of {result.companies:,} companies and funds")
+    if result.conflicting:
+        print(f"Left out: {result.conflicting:,} with more than one current parent of a kind")
+    return 0
+
+
+def _source_file(
+    args: argparse.Namespace, name: str, host: str, download: Callable[[], Path]
+) -> Path:
+    """The file to load: the one named, the one downloaded earlier, or a new download."""
+    if args.file and args.refresh:
+        raise CliError("Pass --file or --refresh, not both")
+    if args.file:
+        if not args.file.is_file():
+            raise CliError(f"No such file: {args.file}")
+        return args.file
+    path = args.data_dir / name
+    if args.refresh or not path.is_file():
+        print(f"Downloading {name} from {host} ...", flush=True)
+        return download()
+    print(f"Using {path}, downloaded earlier. Pass --refresh for a new one.")
+    return path
+
+
+def _sec_file(args: argparse.Namespace, url: str) -> Path:
+    def download() -> Path:
+        client = sec.SecClient(sec.user_agent(args.user_agent))
+        return sec.download_bulk(client, url, args.data_dir)
+
+    return _source_file(args, url.rpartition("/")[2], "sec.gov (over 1 GB)", download)
+
+
 def cmd_stats(args: argparse.Namespace) -> int:
     with _db(args.db) as conn:
         stats = store.stats(conn)
         form_d = formd.stats(conn)
+        reported = events.stats(conn)
+        annual = financials.stats(conn)
+        from_outside = outside.stats(conn)
     if form_d:
         print(
             f"Form D:        {form_d['notices']:,} notices of {form_d['offerings']:,} offerings "
             f"({', '.join(form_d['quarters'])})"
         )
+    if reported:
+        print(
+            f"8-K events:    {reported['filings']:,} filings "
+            f"of {reported['companies']:,} companies "
+            f"({reported['first_filed']} to {reported['last_filed']})"
+        )
+    if annual:
+        print(
+            f"Annual data:   {annual['figures']:,} figures of {annual['companies']:,} companies "
+            f"(filed {annual['first_filed']} to {annual['last_filed']})"
+        )
+    if from_outside:
+        loaded = (f"{source} {day}" for source, day in from_outside.items())
+        print(f"Outside data:  loaded from {', '.join(loaded)}")
     if not stats["filings"] and not form_d:
         print("Nothing loaded yet. Run: edgar-graph ingest 2026q3")
         return 0
@@ -271,6 +416,10 @@ def cmd_search(args: argparse.Namespace) -> int:
 
 
 def cmd_show(args: argparse.Namespace) -> int:
+    try:
+        day = date.fromisoformat(args.as_of) if args.as_of else None
+    except ValueError as err:
+        raise CliError(f"'{args.as_of}' is not a date like 2026-08-15") from err
     with _db(args.db, need_data=True) as conn:
         entity = store.resolve(conn, args.entity) or companies.resolve_former(conn, args.entity)
         if entity is None:
@@ -278,19 +427,36 @@ def cmd_show(args: argparse.Namespace) -> int:
                 f"No company, person or fund matches '{args.entity}'. "
                 f'Try: edgar-graph search "{args.entity}"'
             )
+        first, last = conn.execute("SELECT MIN(filed), MAX(filed) FROM filing").fetchone()
+        has_figures = bool(financials.of(conn, entity.cik))
+        if day:
+            store.limit_to(conn, day)
         links = store.links(conn, entity.cik)
         hood = store.neighborhood(conn, entity, links)
         trades, total = store.transactions(conn, entity.cik, limit=args.limit)
         check = store.PriceCheck(conn)
         offerings = formd.describe(conn, entity.cik)
+        reported = events.describe(conn, entity.cik, args.limit)
         profile = companies.profile(conn, entity)
+        annual = list(financials.describe(conn, entity.cik))
+        from_outside = outside.describe(conn, entity)
 
     print(entity.label())
     print(f"{entity.kind}, SEC CIK {entity.cik}, {entity.edgar_url}")
     if entity.name != entity.display:
         print(f"Name as filed: {entity.name}")
+    if day:
+        print(
+            f"As of {day}: only filings made by then. Names, tickers, company details and facts "
+            "from outside the SEC are the current ones.\n"
+            f"Loaded insider filings run from {first} to {last}."
+        )
+        if has_figures:
+            print("Annual figures given again in a report filed after that are left out.")
     if profile:
         _print_profile(profile)
+    for line in (*annual, *from_outside):
+        print(line)
     for heading, direction in (("Insiders", "insider"), ("Insider of", "insider_of")):
         rows = [link for link in links if link.direction == direction]
         if rows:
@@ -339,7 +505,7 @@ def cmd_show(args: argparse.Namespace) -> int:
             f"{_cut(codes.label(trade.code), 22):<22}  {amount:>26}  {_money(trade.value):>8}  "
             f"{trade.accession}  {', '.join(notes)}".rstrip()
         )
-    for line in offerings:
+    for line in (*reported, *offerings):
         print(line)
     return 0
 
@@ -373,6 +539,16 @@ def cmd_downloads(args: argparse.Namespace) -> int:
     with _db(args.db, need_data=True) as conn:
         result = downloads.write_downloads(conn, args.out)
     print(f"Wrote {len(result.files)} files ({result.bytes / 1e6:.1f} MB) to {result.out_dir}")
+    return 0
+
+
+def cmd_datasette(args: argparse.Namespace) -> int:
+    result = datasette.write_folder(args.site, args.out)
+    print(f"Wrote {result.tables} tables and {result.queries} example queries to {args.out}")
+    print(
+        f"Try it: uvx datasette -i {result.database} -m {result.metadata} "
+        "--setting sql_time_limit_ms 5000"
+    )
     return 0
 
 

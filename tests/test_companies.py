@@ -291,9 +291,9 @@ class Response(io.BytesIO):
         self.headers = {"Content-Length": str(len(body) if length is None else length)}
 
 
-def client(answer: Response | int) -> sec.SecClient:
+def client(answer: Response | int, url: str = sec.SUBMISSIONS_URL) -> sec.SecClient:
     def opener(request, timeout):
-        assert request.full_url == sec.SUBMISSIONS_URL
+        assert request.full_url == url
         if isinstance(answer, int):
             raise urllib.error.HTTPError(request.full_url, answer, "error", {}, None)  # type: ignore[arg-type]
         return answer

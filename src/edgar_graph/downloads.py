@@ -14,7 +14,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from edgar_graph import formd, store
+from edgar_graph import events, formd, store
 
 FOLDER = "downloads"
 MANIFEST = "index.json"  # what the site reads to know which files to link
@@ -132,6 +132,43 @@ FORMER_NAME = Table(
     },
     optional=True,
 )
+COMPANY_EVENT = Table(
+    "company_event",
+    "One row per item reported on a company's Form 8-K, for a few items only.",
+    {
+        "accession": "The SEC's accession number, which identifies the filing on sec.gov.",
+        "cik": "The company. Matches entity.cik.",
+        "item": "Form 8-K item number: "
+        + "; ".join(f"{item} {title}" for item, (_, title) in events.ITEMS.items())
+        + ".",
+        "form": "Form type: 8-K or a variant such as 8-K12B, with /A for an amendment.",
+        "filed": "Date filed (YYYY-MM-DD).",
+        "event_date": "Date of the earliest event the filing reports (YYYY-MM-DD).",
+    },
+    optional=True,
+)
+FINANCIAL = Table(
+    "financial",
+    "One row per company, figure, unit and year, from its annual reports.",
+    {
+        "cik": "The company. Matches entity.cik.",
+        "figure": "revenue, net_income or shares_outstanding.",
+        "unit": "Currency code such as USD, or shares.",
+        "period_start": "First day of the year covered (YYYY-MM-DD). Blank for a share count.",
+        "period_end": "Last day of the year covered, or the date of a share count (YYYY-MM-DD).",
+        "value": "The figure, from the latest annual report that gives it.",
+        "tag": "The XBRL tag the company filed it under. Companies differ in which one they use.",
+        "accession": "The SEC's accession number of the filing that gave the value.",
+        "form": "Form type of that filing, such as 10-K.",
+        "filed": "Date that filing was filed (YYYY-MM-DD).",
+        "earlier_value": "The last different value an earlier annual report gave for the same tag "
+        "and period. Blank when none did.",
+        "earlier_accession": "Accession number of that earlier report.",
+        "earlier_form": "Form type of that earlier report.",
+        "earlier_filed": "Date that earlier report was filed (YYYY-MM-DD).",
+    },
+    optional=True,
+)
 FORMD_FILING = Table(
     "formd_filing",
     "One row per Form D notice of a private offering, including amendments.",
@@ -167,6 +204,29 @@ FORMD_ISSUER = Table(
     },
     optional=True,
 )
+WIKIDATA_ITEM = Table(
+    "wikidata_item",
+    "One row per entity with a Wikidata item. From Wikidata, not the SEC.",
+    {
+        "cik": "The entity. Matches entity.cik, and the CIK that Wikidata lists (P5531).",
+        "item": "Wikidata item ID. Its page is https://www.wikidata.org/wiki/ plus this ID.",
+        "lei": "Legal entity ID that Wikidata lists (P1278), with a source and one-to-one with "
+        "the CIK. Always blank for a person.",
+    },
+    optional=True,
+)
+GLEIF_PARENT = Table(
+    "gleif_parent",
+    "One row per parent of a company or fund. From GLEIF, not the SEC.",
+    {
+        "cik": "The company or fund. Matches entity.cik.",
+        "lei": "Its legal entity ID, taken from wikidata_item.",
+        "relation": "direct for the closest parent that consolidates its accounts, ultimate for "
+        "the highest one.",
+        "parent_lei": "The parent's legal entity ID.",
+    },
+    optional=True,
+)
 
 # The allow list: add a Table here to publish it, remove it to stop. Left out on purpose are
 # filing.remarks, role.title, link.title and txn.security, which are free text typed by filers
@@ -181,8 +241,12 @@ PUBLISHED: tuple[Table, ...] = (
     COMPANY_DETAIL,
     COMPANY_LISTING,
     FORMER_NAME,
+    COMPANY_EVENT,
+    FINANCIAL,
     FORMD_FILING,
     FORMD_ISSUER,
+    WIKIDATA_ITEM,
+    GLEIF_PARENT,
 )
 
 LIMITS = (
@@ -203,6 +267,25 @@ FORM_D_LIMITS = (
 DETAIL_LIMITS = (
     "Industries, listed tickers and former names are the SEC's record of a company on the day "
     "they were loaded, not on the date of any filing.",
+)
+EVENT_LIMITS = (
+    "An event is the item number a company reported under on Form 8-K. It doesn't say who or what "
+    "was involved. An event dated near a transaction is not shown to have anything to do with it.",
+    "An amended 8-K (form ending in /A) is listed as well as the one it amends.",
+)
+FINANCIAL_LIMITS = (
+    "Annual figures come from XBRL data in annual reports (10-K, 10-KT, 20-F, 40-F and their "
+    "amendments), never from quarterly reports. Years shorter or longer than usual are left out.",
+    "Companies choose their own XBRL tag, so two companies' revenue or net income may not mean "
+    "the same thing. A blank is left where no listed tag gives a total, as at many banks.",
+    "Share counts are as of the date given and are not adjusted for later stock splits. "
+    "Companies that report each share class separately often have none.",
+)
+OUTSIDE_LIMITS = (
+    "Tables named wikidata_* and gleif_* come from outside the SEC. Both sources publish under "
+    "CC0. Neither endorses these files.",
+    "Wikidata is edited by volunteers. Its items are matched by CIK only, never by name, and a "
+    "CIK that several items share is left out.",
 )
 
 # A second check behind the allow list, on column names that must never be published.
@@ -275,12 +358,29 @@ def write_downloads(
         conn.rollback()
 
     details = COMPANY_DETAIL in tables
-    limits = [*LIMITS, *(FORM_D_LIMITS if form_d else ()), *(DETAIL_LIMITS if details else ())]
+    has_events = COMPANY_EVENT in tables
+    has_figures = FINANCIAL in tables
+    limits = [
+        *LIMITS,
+        *(FORM_D_LIMITS if form_d else ()),
+        *(DETAIL_LIMITS if details else ()),
+        *(EVENT_LIMITS if has_events else ()),
+        *(FINANCIAL_LIMITS if has_figures else ()),
+        *(OUTSIDE_LIMITS if WIKIDATA_ITEM in tables else ()),
+    ]
     sources = ["SEC insider transactions data sets (Forms 3, 4 and 5)"]
     if form_d:
         sources.append("SEC Form D data sets")
     if details:
         sources.append("SEC bulk submissions file (industries, listed tickers, former names)")
+    if has_events:
+        sources.append("SEC bulk submissions file (item numbers of Form 8-K filings)")
+    if has_figures:
+        sources.append("SEC company facts file (annual figures from XBRL)")
+    if WIKIDATA_ITEM in tables:
+        sources.append("Wikidata, wikidata.org (Wikidata items, legal entity IDs)")
+    if GLEIF_PARENT in tables:
+        sources.append("GLEIF, gleif.org (parent companies)")
     about = {
         "generated": now.isoformat(timespec="seconds"),
         "quarters": stats["quarters"],

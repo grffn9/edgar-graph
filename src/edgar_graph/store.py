@@ -11,6 +11,7 @@ import statistics
 from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
+from datetime import date
 from itertools import batched
 from pathlib import Path
 from typing import Any
@@ -99,6 +100,33 @@ CREATE TABLE IF NOT EXISTS former_name (
     last  TEXT
 );
 CREATE INDEX IF NOT EXISTS former_name_cik ON former_name (cik);
+CREATE TABLE IF NOT EXISTS company_event (  -- see events.py; nothing here feeds `link`
+    accession  TEXT NOT NULL,
+    cik        INTEGER NOT NULL,
+    item       TEXT NOT NULL,  -- Form 8-K item number
+    form       TEXT NOT NULL,  -- 8-K, 8-K/A or a variant such as 8-K12B
+    filed      TEXT NOT NULL,
+    event_date TEXT,           -- of the earliest event reported
+    PRIMARY KEY (accession, cik, item)
+);
+CREATE INDEX IF NOT EXISTS company_event_cik ON company_event (cik);
+CREATE TABLE IF NOT EXISTS financial (  -- annual figures: see financials.py
+    cik               INTEGER NOT NULL,
+    figure            TEXT NOT NULL,     -- a key in financials.FIGURES
+    unit              TEXT NOT NULL,     -- a currency code, or 'shares'
+    period_start      TEXT,              -- NULL for a count on one date
+    period_end        TEXT NOT NULL,
+    value             NUMERIC NOT NULL,  -- from the latest filing that gives it
+    tag               TEXT NOT NULL,     -- the XBRL tag it was filed under
+    accession         TEXT NOT NULL,
+    form              TEXT NOT NULL,
+    filed             TEXT NOT NULL,
+    earlier_value     NUMERIC,           -- the last different value from before, if any
+    earlier_accession TEXT,
+    earlier_form      TEXT,
+    earlier_filed     TEXT,
+    PRIMARY KEY (cik, figure, unit, period_end)
+);
 CREATE INDEX IF NOT EXISTS filing_issuer ON filing (issuer_cik);
 CREATE INDEX IF NOT EXISTS filing_quarter ON filing (quarter);
 CREATE INDEX IF NOT EXISTS role_owner ON role (owner_cik);
@@ -147,6 +175,25 @@ CREATE TABLE IF NOT EXISTS formd_load (
 CREATE INDEX IF NOT EXISTS formd_filing_offering ON formd_filing (offering);
 CREATE INDEX IF NOT EXISTS formd_filing_quarter ON formd_filing (quarter);
 CREATE INDEX IF NOT EXISTS formd_issuer_cik ON formd_issuer (cik);
+
+-- From outside the SEC (outside.py). Nothing here adds an entity or feeds `link`.
+CREATE TABLE IF NOT EXISTS wikidata_item (
+    cik  INTEGER PRIMARY KEY,
+    item TEXT NOT NULL,  -- Wikidata's ID, such as Q312
+    lei  TEXT            -- legal entity ID, as Wikidata gives it; never for a person
+);
+CREATE TABLE IF NOT EXISTS gleif_parent (
+    cik        INTEGER NOT NULL,
+    lei        TEXT NOT NULL,  -- the company's own, which the parent was looked up with
+    relation   TEXT NOT NULL CHECK (relation IN ('direct', 'ultimate')),
+    parent_lei TEXT NOT NULL,
+    PRIMARY KEY (cik, relation)
+);
+CREATE TABLE IF NOT EXISTS outside_load (
+    source    TEXT PRIMARY KEY,  -- wikidata or gleif
+    loaded_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS wikidata_item_lei ON wikidata_item (lei);
 """
 
 UPSERT_ENTITY = """
@@ -187,7 +234,15 @@ DELETE FROM entity WHERE cik NOT IN (SELECT issuer_cik FROM filing)
     AND cik NOT IN (SELECT cik FROM formd_issuer)
 """
 # These only describe entities that are already there, so their rows go when the entity does.
-_DETAIL_TABLES = ("company_detail", "company_listing", "former_name")
+_DETAIL_TABLES = (
+    "company_detail",
+    "company_listing",
+    "former_name",
+    "company_event",
+    "financial",
+    "wikidata_item",
+    "gleif_parent",
+)
 _REBUILD_LINKS = """
 INSERT INTO link (owner_cik, issuer_cik, director, officer, ten_pct, other, title,
                   first_filed, last_filed, filings)
@@ -353,6 +408,35 @@ def delete_orphans(conn: sqlite3.Connection) -> None:
     conn.execute(_ORPHANS)
     for table in _DETAIL_TABLES:
         conn.execute(f"DELETE FROM {table} WHERE cik NOT IN (SELECT cik FROM entity)")
+
+
+def limit_to(conn: sqlite3.Connection, day: date) -> None:
+    """Make every later query on this connection see only filings made on or before `day`.
+
+    SQLite looks a table name up among temporary objects first, so a temporary view named after
+    each dated table hides its later rows; the stored data is untouched. Links are rolled up again
+    from what is left. A `financial` row counts by the filing it cites, so a figure given again
+    later is missing, not wrong. Entities (latest name, ticker), company details and facts from
+    outside the SEC have no filing date, so they stay as they are now. Give any new table whose
+    rows come from filings a view here.
+    """
+    views = {"filing": f"t.filed <= '{day.isoformat()}'"}
+    for table in ("formd_filing", "company_event", "financial"):
+        views[table] = views["filing"]
+    for table, parent in (
+        ("role", "filing"),
+        ("txn", "filing"),
+        ("formd_issuer", "formd_filing"),
+        ("formd_person", "formd_filing"),
+    ):
+        views[table] = (
+            f"EXISTS (SELECT 1 FROM main.{parent} f WHERE f.accession = t.accession"
+            f" AND f.filed <= '{day.isoformat()}')"
+        )
+    for table, keep in views.items():
+        conn.execute(f"CREATE TEMP VIEW {table} AS SELECT * FROM main.{table} t WHERE {keep}")
+    conn.execute("CREATE TEMP TABLE link AS SELECT * FROM main.link WHERE 0")
+    conn.execute(_REBUILD_LINKS)
 
 
 def is_empty(conn: sqlite3.Connection) -> bool:
