@@ -11,6 +11,8 @@ The first slice of phase 2. It adds insider filings newer than the last quarterl
 3. Fetch each filing not already stored, one request each, and parse its `ownershipDocument` XML with the standard library.
 4. Store the same rows `load.py` makes, labelled with the quarter of the index day.
 
+Form 144 notices in the same index go to their own tables, see [form-144.md](form-144.md).
+
 Loading that quarter's data set later deletes the daily rows and uses the SEC's own tables. The 2026q3 set averages 596 filings a day and peaks at 2,212, so a normal day should take about 3 to 5 minutes at the existing request spacing. That is an estimate, not a live measurement.
 
 | Case | What happens |
@@ -63,7 +65,6 @@ Known limits:
 ## Not in this slice
 
 - **Schedules 13D/13G.** 13G identity seems to need the filing header, because the two published samples checked have no owner CIK in the XML. Confirm that on real filings before fixing a schema. Keep these holders out of `link`: they aren't insiders, and index funds would connect almost every company.
-- **Form 144.** Fits this importer, since seller and issuer both have CIKs. It needs its own table, because a notice is a planned sale and not a trade.
 - **Form 13F.** Its holdings have a CUSIP and no issuer CIK, and no official crosswalk was found, so it can't meet the CIK-only rule yet.
 
 ## Not verified

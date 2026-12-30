@@ -113,6 +113,37 @@ CREATE INDEX IF NOT EXISTS filing_issuer ON filing (issuer_cik);
 CREATE INDEX IF NOT EXISTS filing_quarter ON filing (quarter);
 CREATE INDEX IF NOT EXISTS role_owner ON role (owner_cik);
 CREATE INDEX IF NOT EXISTS link_issuer ON link (issuer_cik);
+
+-- Form 144 notices of proposed sales (form144.py). Kept apart: nothing here feeds `link` or `txn`.
+CREATE TABLE IF NOT EXISTS form144_notice (
+    accession  TEXT PRIMARY KEY,
+    form       TEXT NOT NULL,     -- 144 or 144/A
+    filed      TEXT NOT NULL,
+    issuer_cik INTEGER NOT NULL REFERENCES entity (cik),
+    seller_cik INTEGER NOT NULL REFERENCES entity (cik),
+    account    TEXT,              -- name of the person whose shares they are, as filed
+    amends     TEXT,              -- the notice an amendment says it amends
+    plan_dates TEXT               -- Rule 10b5-1 plan adoption dates, space-separated
+);
+CREATE TABLE IF NOT EXISTS form144_line (  -- one per class of stock
+    accession TEXT NOT NULL REFERENCES form144_notice (accession),
+    seq       INTEGER NOT NULL,
+    security  TEXT,
+    units     REAL,               -- shares proposed for sale, not sold
+    value     REAL,               -- the filer's estimate of their market value
+    sale_date TEXT,               -- approximate planned date
+    PRIMARY KEY (accession, seq)
+);
+CREATE TABLE IF NOT EXISTS form144_day (  -- days whose notices are all loaded
+    day TEXT PRIMARY KEY
+);
+CREATE TABLE IF NOT EXISTS form144_skipped (  -- notices that could not be read
+    accession TEXT PRIMARY KEY,
+    day       TEXT NOT NULL,
+    reason    TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS form144_notice_issuer ON form144_notice (issuer_cik);
+CREATE INDEX IF NOT EXISTS form144_notice_seller ON form144_notice (seller_cik);
 """
 
 UPSERT_ENTITY = """
@@ -415,7 +446,9 @@ def search(conn: sqlite3.Connection, text: str, limit: int = 15) -> list[tuple[E
     rows = conn.execute(
         f"""SELECT {_ENTITY},
                    (SELECT COUNT(*) FROM filing f WHERE f.issuer_cik = e.cik)
-                   + (SELECT COUNT(*) FROM role r WHERE r.owner_cik = e.cik) AS activity
+                   + (SELECT COUNT(*) FROM role r WHERE r.owner_cik = e.cik)
+                   + (SELECT COUNT(*) FROM form144_notice n
+                       WHERE n.issuer_cik = e.cik OR n.seller_cik = e.cik) AS activity
               FROM entity e
              WHERE {" AND ".join([match] * len(words))}
              ORDER BY upper(coalesce(e.ticker, '')) = upper(?) DESC, activity DESC, e.display
@@ -652,12 +685,15 @@ def largest_trades(
 
 
 def activity(conn: sqlite3.Connection) -> dict[int, int]:
-    """How many filings each entity appears in, as company or as insider."""
+    """How many filings each entity appears in, as company, insider or Form 144 seller."""
     counts: dict[int, int] = defaultdict(int)
     for cik, n in conn.execute("SELECT issuer_cik, COUNT(*) FROM filing GROUP BY issuer_cik"):
         counts[cik] += n
     for cik, n in conn.execute("SELECT owner_cik, COUNT(*) FROM role GROUP BY owner_cik"):
         counts[cik] += n
+    for side in ("issuer_cik", "seller_cik"):
+        for cik, n in conn.execute(f"SELECT {side}, COUNT(*) FROM form144_notice GROUP BY {side}"):
+            counts[cik] += n
     return counts
 
 

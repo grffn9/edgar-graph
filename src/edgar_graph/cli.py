@@ -9,10 +9,10 @@ import os
 import sqlite3
 import sys
 from collections.abc import Iterator
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
-from edgar_graph import __version__, codes, daily, export, load, sec, store
+from edgar_graph import __version__, codes, daily, export, form144, load, sec, store
 
 DEFAULT_RAW = Path("data/raw")
 ENV_FILE = Path(".env")
@@ -141,7 +141,8 @@ def cmd_ingest(args: argparse.Namespace) -> int:
 def cmd_update(args: argparse.Namespace) -> int:
     until = args.until or datetime.now(UTC).date()
     with _db(args.db, create=True) as conn:
-        since = args.since or store.next_day(conn)
+        earliest = until - timedelta(days=MAX_DEFAULT_DAYS)
+        since = args.since or form144.resume_day(conn, store.next_day(conn), earliest)
         if since is None:
             raise CliError("Nothing is loaded yet. Pass a first day, e.g. --since 2026-10-01")
         if since > until:
@@ -155,22 +156,30 @@ def cmd_update(args: argparse.Namespace) -> int:
         client = sec.SecClient(sec.user_agent(args.user_agent))
         quarters = set(store.stats(conn)["quarters"])
         done = store.loaded_days(conn)
-        days = [
-            (day, url)
-            for day, url in daily.published_days(client, since, until)
-            if day.isoformat() not in done and daily.quarter_of(day) not in quarters
-        ]
+        with_notices = form144.loaded_days(conn)
+        days = []
+        for day, url in daily.published_days(client, since, until):
+            forms: frozenset[str] = frozenset()
+            if day.isoformat() not in done and daily.quarter_of(day) not in quarters:
+                forms |= load.FORMS
+            if day.isoformat() not in with_notices:  # the quarterly data sets have no Form 144
+                forms |= form144.FORMS
+            if forms:
+                days.append((day, url, forms))
         if not days:
             print(f"No new daily indexes from {since} to {until}.")
             return 0
         try:
-            for day, url in days:
+            for day, url, forms in days:
                 print(f"Fetching {day} ...", flush=True)
-                result = daily.load_day(conn, client, day, url, _show_progress, rebuild=False)
+                result = daily.load_day(
+                    conn, client, day, url, _show_progress, rebuild=False, forms=forms
+                )
                 unread = f", {result.skipped:,} could not be read" if result.skipped else ""
                 print(
                     f"Loaded {result.day}: {result.filings:,} filings, "
-                    f"{result.transactions:,} transactions{unread}"
+                    f"{result.transactions:,} transactions, "
+                    f"{result.notices:,} notices of proposed sales{unread}"
                 )
         finally:  # also when sec.gov or Ctrl+C stops the run; after a kill, store.connect does it
             if store.is_stale(conn):
@@ -182,6 +191,7 @@ def cmd_update(args: argparse.Namespace) -> int:
 def cmd_stats(args: argparse.Namespace) -> int:
     with _db(args.db) as conn:
         stats = store.stats(conn)
+        planned = form144.stats(conn)
     if not stats["filings"]:
         print("Nothing loaded yet. Run: edgar-graph ingest 2026q3")
         return 0
@@ -204,6 +214,11 @@ def cmd_stats(args: argparse.Namespace) -> int:
         f"Transactions:  {stats['transactions']:,} as filed, "
         f"{stats['superseded']:,} matched to a later amendment"
     )
+    if planned["days"] or planned["notices"]:
+        print(
+            f"Proposed:      {planned['notices']:,} notices of proposed sales (Form 144) from "
+            f"{planned['days']:,} filing days, {planned['skipped']:,} not readable"
+        )
     if stats["undated_amendments"]:
         print(
             f"Undated:       {stats['undated_amendments']:,} amendments without the original's "
@@ -236,6 +251,7 @@ def cmd_show(args: argparse.Namespace) -> int:
         hood = store.neighborhood(conn, entity, links)
         trades, total = store.transactions(conn, entity.cik, limit=args.limit)
         check = store.PriceCheck(conn)
+        planned, planned_total = form144.notices(conn, entity.cik, args.limit)
 
     print(entity.label())
     print(f"{entity.kind}, SEC CIK {entity.cik}, {entity.edgar_url}")
@@ -294,7 +310,37 @@ def cmd_show(args: argparse.Namespace) -> int:
             f"{_cut(codes.label(trade.code), 22):<22}  {amount:>26}  {_money(trade.value):>8}  "
             f"{trade.accession}  {', '.join(notes)}".rstrip()
         )
+    _print_notices(entity, planned, planned_total)
     return 0
+
+
+def _print_notices(entity: store.Entity, notices: list[form144.Notice], total: int) -> None:
+    if not notices:
+        return
+    print(
+        f"\nProposed sales, not completed sales "
+        f"(Form 144, {len(notices)} most recent of {total:,} notices)"
+    )
+    for notice in notices:
+        other = notice.seller if notice.issuer.cik == entity.cik else notice.issuer
+        notes = [
+            note
+            for note, on in (
+                (f"for the account of {notice.account}", notice.account),
+                (f"10b5-1 plan adopted {', '.join(notice.plan_dates)}", notice.plan_dates),
+                ("amendment", notice.form == "144/A"),
+                (f"replaced by {notice.replaced_by}", notice.replaced_by),
+                (f"repeats {notice.repeats}", notice.repeats),
+            )
+            if on
+        ]
+        for line in notice.lines:
+            print(
+                f"  filed {notice.filed}  {_cut(other.label(), 30):<30}  "
+                f"{_shares(line.units):>12} {_cut(line.security or '?', 24):<24}  "
+                f"est. {_money(line.value) or '?':>8}  planned {line.sale_date or '?':<10}  "
+                f"{notice.accession}  {', '.join(notes)}".rstrip()
+            )
 
 
 def cmd_export(args: argparse.Namespace) -> int:
