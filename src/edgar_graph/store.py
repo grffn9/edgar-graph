@@ -363,6 +363,11 @@ class Trade:
         return self.shares * self.price
 
     @property
+    def misdated(self) -> bool:
+        """Dated after the filing that reports it, so the date is very likely a typing error."""
+        return self.date is not None and self.date > self.filed
+
+    @property
     def amended(self) -> bool:
         return self.form.endswith("/A")
 
@@ -574,12 +579,15 @@ def _trades(conn: sqlite3.Connection, rows: list[sqlite3.Row]) -> list[Trade]:
 def transactions(
     conn: sqlite3.Connection, cik: int, limit: int | None = 50
 ) -> tuple[list[Trade], int]:
-    """Transactions in filings about this company or by this insider: (latest first, total)."""
+    """Transactions in filings about this company or by this insider: (latest first, total).
+
+    A trade dated after its own filing, a typing error such as 2206, is placed by its filing date.
+    """
     params = {"cik": cik, "limit": -1 if limit is None else limit}
     total = conn.execute(f"SELECT COUNT(*) FROM txn t WHERE {_TRADES_OF}", params).fetchone()[0]
     rows = conn.execute(
         f"""SELECT {_TRADE} FROM {_TRADE_FROM} WHERE {_TRADES_OF}
-             ORDER BY t.date DESC, f.filed DESC, t.accession, t.derivative, t.seq
+             ORDER BY MIN(t.date, f.filed) DESC, f.filed DESC, t.accession, t.derivative, t.seq
              LIMIT :limit""",
         params,
     ).fetchall()

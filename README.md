@@ -129,6 +129,12 @@ uv run edgar-graph search "cook"    # find by any part of a name (former names t
 uv run edgar-graph stats            # what's loaded
 ```
 
+Count repeated and malformed filings in what's loaded, with example accession numbers and the share of purchase and sale dollars each kind touches. It only reads the graph; [docs/data-quality.md](docs/data-quality.md) explains each case:
+
+```bash
+uv run edgar-graph quality
+```
+
 Build the public site and preview it:
 
 ```console
@@ -225,6 +231,7 @@ A feed covers insider filings (Forms 3, 4 and 5), not Form D notices. Each feed 
 | `financials.py` | Picks annual revenue, net income and shares outstanding out of the SEC's bulk `companyfacts.zip` for companies in the graph |
 | `outside.py` | Downloads and loads Wikidata items, legal entity IDs and GLEIF parents, in their own tables |
 | `store.py` | Schema and graph queries: links, transactions, two-hop neighborhoods, directors on several boards, largest trades, price check |
+| `quality.py` | Counts repeated and malformed filings, with examples, on a read-only connection |
 | `names.py` | Readable names ("COOK TIMOTHY D" becomes "Timothy D Cook"), person or organization guess, ticker cleanup |
 | `export.py` | Writes the site: the app files plus JSON files that each hold a few entities' pages |
 | `rss.py` | Writes the optional RSS feeds of recent insider filings |
@@ -239,6 +246,7 @@ The graph: entities (company, person, organization) keyed by the SEC's CIK, fili
 - Facts are shown as filed, in neutral words. Transaction codes are explained, the 10b5-1 plan flag is shown, and amendments are labeled. An entity page lists an amended trade next to the original; the largest-trade lists use the amended figures only.
 - Identity is the SEC's CIK only; people are never merged by name. Readable names are a heuristic, and each entity's own page also shows the filed name.
 - Prices are typed by hand, so the largest-trade lists only include trades priced within 3× of the median price reported by at least three other filers at the same company. Each member of a joint filing counts as a filer, so this catches typing errors but isn't independent confirmation. Trades outside that range are marked "unusual price". Trades at one company with the same date, shares and price are listed once, with every filer. That is usually one block reported several times, but two separate identical trades would merge too.
+- A trade dated after its own filing is listed by its filing date, so that a year typed as 2206 doesn't stay at the top. The date is still shown as filed, with a note to check the filing.
 - Industry, listed tickers and former names are the SEC's own record of a company. Only companies' entries are read, never those of people or funds. A former name that differs from the current one only in case or punctuation is stored but not shown. `show` accepts an old name only if one company alone has used it; `search` lists them all.
 - A company event is an item number from an 8-K's metadata, dated by the event date the filer gave (or the filing date if there is none). An item can cover several things: 5.02 includes departures, appointments and pay arrangements, and the number doesn't say which. Events and transactions are listed together by date only, and nothing presents one as the cause of the other. Amendments (8-K/A) are labeled and listed as well as the original. 8-Ks from before 23 August 2004 used other item numbers and are left out. The reader follows the documented layout of the submissions file and has been tested on invented files, not yet on the real one.
 - Annual figures come only from annual reports (10-K, 10-KT, 20-F, 40-F and their amendments) and cover about a year, because a 10-Q mixes three-month and year-to-date numbers. Each keeps its period, unit, XBRL tag and filing. The latest filing that gives a figure is shown, with a note when an earlier filing gave a different number under the same tag. Different numbers aren't called errors: a sold business or a new accounting rule changes past years too.
