@@ -23,7 +23,7 @@ Public figures: EDGAR covers anyone who is a corporate insider, large holder or 
 ## Graph model
 
 - Nodes: company, person, organization (funds, trusts, holding companies) and filing. Form D offerings, 8-K events, annual figures, auditors and facts from outside the SEC hang off their companies. Later: security.
-- Edges: insider-of (role, title, first and last filing), reported transaction issuer-of (Form D offering) and audited-by (a company and a PCAOB firm ID, never a name; its own table, not on the maps). Form D related persons have no CIK, so they are text on the offering, not nodes or edges between people. Later: owns-5%, holds (13F), subsidiary-of. Later, derived: board interlock (two companies share a director). Today's maps connect companies through any shared insider.
+- Edges: insider-of (role, title, first and last filing), reported transaction, issuer-of (Form D offering) and audited-by (a company and a PCAOB firm ID, never a name; its own table, not on the maps). Form D related persons have no CIK, so they are text on the offering, not nodes or edges between people. Later: owns-5%, holds (13F), subsidiary-of. Later, derived: board interlock (two companies share a director). Today's maps connect companies through any shared insider.
 - Rules: the CIK is identity and people are never merged by name. Every reported role and transaction keeps its filing's accession number and date, so it links to sec.gov. The rolled-up insider-of edge keeps only its first and last filing dates.
 
 ## Phases
