@@ -9,7 +9,7 @@ from importlib.resources import files
 from pathlib import Path
 from typing import Any
 
-from edgar_graph import codes, store
+from edgar_graph import codes, formd, store
 
 APP_FILES = ("index.html", "app.js", "style.css")
 TRADES_PER_ENTITY = 300
@@ -89,6 +89,7 @@ def entity_json(
             "edges": [list(edge) for edge in hood.edges],
             "left_out": hood.left_out,
         },
+        **formd.page_json(conn, entity.cik),
     }
 
 
@@ -121,7 +122,8 @@ def export_site(
         writer.raw(out_dir / name, (app / name).read_bytes())
 
     generated = datetime.now(UTC).isoformat(timespec="seconds")
-    writer.json(data_dir / "meta.json", {"generated": generated, **store.stats(conn)})
+    meta = {"generated": generated, **store.stats(conn), "formd": formd.stats(conn)}
+    writer.json(data_dir / "meta.json", meta)
     writer.json(data_dir / "codes.json", codes.as_json())
 
     entities = store.all_entities(conn)

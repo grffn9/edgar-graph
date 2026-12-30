@@ -11,7 +11,7 @@ import sys
 from collections.abc import Iterator
 from pathlib import Path
 
-from edgar_graph import __version__, codes, export, load, sec, store
+from edgar_graph import __version__, codes, export, formd, load, sec, store
 
 DEFAULT_RAW = Path("data/raw")
 ENV_FILE = Path(".env")
@@ -55,6 +55,17 @@ def build_parser() -> argparse.ArgumentParser:
         "--user-agent", help=f"your name and email; overrides ${sec.USER_AGENT_ENV}"
     )
     ingest.set_defaults(handler=cmd_ingest)
+
+    ingest_d = sub.add_parser("ingest-formd", help="load quarterly Form D (private offering) data")
+    ingest_d.add_argument("quarters", nargs="*", help="quarters such as 2026q3")
+    ingest_d.add_argument("--file", type=Path, help="load a data-set zip you already have")
+    ingest_d.add_argument(
+        "--data-dir", type=Path, default=DEFAULT_RAW, help="download cache (default: %(default)s)"
+    )
+    ingest_d.add_argument(
+        "--user-agent", help=f"your name and email; overrides ${sec.USER_AGENT_ENV}"
+    )
+    ingest_d.set_defaults(handler=cmd_ingest_formd)
 
     sub.add_parser("stats", help="what's loaded").set_defaults(handler=cmd_stats)
 
@@ -128,11 +139,51 @@ def cmd_ingest(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_ingest_formd(args: argparse.Namespace) -> int:
+    if not args.quarters and not args.file:
+        raise CliError(
+            "Name at least one quarter, e.g. `edgar-graph ingest-formd 2026q3`, or pass --file"
+        )
+    if args.file and not args.file.is_file():
+        raise CliError(f"No such file: {args.file}")
+    try:
+        quarters = [formd.parse_quarter(q) for q in args.quarters]
+    except ValueError as err:
+        raise CliError(str(err)) from err
+    jobs: list[tuple[Path, str | None]] = [(args.file, None)] if args.file else []
+    client = None
+    for quarter in quarters:
+        path = args.data_dir / formd.zip_name(quarter)
+        if not path.exists():
+            client = client or sec.SecClient(sec.user_agent(args.user_agent))
+            print(f"Downloading Form D {quarter} from sec.gov ...", flush=True)
+            path = formd.download_quarter(client, quarter, args.data_dir)
+        jobs.append((path, quarter))
+    with _db(args.db, create=True) as conn:
+        for zip_path, label in jobs:
+            result = formd.load_quarter(conn, zip_path, label)
+            skipped = f", {result.skipped:,} incomplete skipped" if result.skipped else ""
+            print(
+                f"Loaded Form D {result.quarter}: {result.notices:,} notices, "
+                f"{result.issuers:,} issuers, {result.people:,} related persons named{skipped}"
+            )
+    return 0
+
+
 def cmd_stats(args: argparse.Namespace) -> int:
     with _db(args.db) as conn:
         stats = store.stats(conn)
-    if not stats["filings"]:
+        form_d = formd.stats(conn)
+    if form_d:
+        print(
+            f"Form D:        {form_d['notices']:,} notices of {form_d['offerings']:,} offerings "
+            f"({', '.join(form_d['quarters'])})"
+        )
+    if not stats["filings"] and not form_d:
         print("Nothing loaded yet. Run: edgar-graph ingest 2026q3")
+        return 0
+    if not stats["filings"]:
+        print("No insider filings loaded yet. Run: edgar-graph ingest 2026q3")
         return 0
     print(f"Quarters:      {', '.join(stats['quarters'])}")
     print(f"Filings:       {stats['filings']:,} ({stats['first_filed']} to {stats['last_filed']})")
@@ -168,6 +219,7 @@ def cmd_show(args: argparse.Namespace) -> int:
         hood = store.neighborhood(conn, entity, links)
         trades, total = store.transactions(conn, entity.cik, limit=args.limit)
         check = store.PriceCheck(conn)
+        offerings = formd.describe(conn, entity.cik)
 
     print(entity.label())
     print(f"{entity.kind}, SEC CIK {entity.cik}, {entity.edgar_url}")
@@ -221,6 +273,8 @@ def cmd_show(args: argparse.Namespace) -> int:
             f"{_cut(codes.label(trade.code), 22):<22}  {amount:>26}  {_money(trade.value):>8}  "
             f"{trade.accession}  {', '.join(notes)}".rstrip()
         )
+    for line in offerings:
+        print(line)
     return 0
 
 

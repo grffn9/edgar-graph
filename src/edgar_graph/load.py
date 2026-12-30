@@ -120,10 +120,7 @@ def load_quarter(conn: sqlite3.Connection, path: Path, quarter: str | None = Non
         conn.executemany(store.INSERT_TXN, trades)
         store.rebuild_links(conn)
         # Anyone who only appeared in an earlier load of this quarter goes too.
-        conn.execute(
-            "DELETE FROM entity WHERE cik NOT IN (SELECT issuer_cik FROM filing)"
-            " AND cik NOT IN (SELECT owner_cik FROM role)"
-        )
+        conn.execute(store.DELETE_ORPHAN_ENTITIES)
         loaded_at = datetime.now(UTC).isoformat(timespec="seconds")
         conn.execute(
             store.LOG_LOAD, (quarter, path.name, loaded_at, len(filings), len(roles), len(trades))

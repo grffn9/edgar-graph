@@ -86,6 +86,10 @@ th { font-weight: 600; color: var(--muted); font-size: 0.8rem; white-space: nowr
 tbody tr:last-child td { border-bottom: 0; }
 td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 td:first-child, td.src { white-space: nowrap; }
+.offering { margin-top: 12px; }
+.offering th { width: 11rem; }
+.offering td { white-space: normal; }
+.offering .people { margin: 0; padding-left: 1.1rem; }
 .pos { color: var(--buy); }
 .neg { color: var(--sell); }
 .code { white-space: nowrap; }

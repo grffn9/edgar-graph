@@ -85,6 +85,50 @@ CREATE INDEX IF NOT EXISTS filing_issuer ON filing (issuer_cik);
 CREATE INDEX IF NOT EXISTS filing_quarter ON filing (quarter);
 CREATE INDEX IF NOT EXISTS role_owner ON role (owner_cik);
 CREATE INDEX IF NOT EXISTS link_issuer ON link (issuer_cik);
+
+-- Form D (formd.py). Kept apart from the insider tables: nothing here feeds `link`.
+CREATE TABLE IF NOT EXISTS formd_filing (
+    accession    TEXT PRIMARY KEY,
+    form         TEXT NOT NULL,     -- D or D/A
+    filed        TEXT NOT NULL,
+    previous     TEXT,              -- the notice an amendment says it amends
+    offering     TEXT,              -- first loaded notice of the same fundraise
+    issuer_cik   INTEGER NOT NULL REFERENCES entity (cik),  -- the primary issuer
+    industry     TEXT,
+    fund_type    TEXT,
+    securities   TEXT,
+    exemptions   TEXT,              -- codes as filed
+    first_sale   TEXT,
+    yet_to_occur INTEGER NOT NULL,
+    amount       REAL,              -- NULL when indefinite or not given
+    indefinite   INTEGER NOT NULL,
+    sold         REAL,
+    minimum      REAL,
+    investors    INTEGER,
+    quarter      TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS formd_issuer (
+    accession TEXT NOT NULL REFERENCES formd_filing (accession),
+    cik       INTEGER NOT NULL REFERENCES entity (cik),
+    PRIMARY KEY (accession, cik)
+);
+CREATE TABLE IF NOT EXISTS formd_person (  -- text only: the data set gives no CIK
+    accession TEXT NOT NULL REFERENCES formd_filing (accession),
+    seq       INTEGER NOT NULL,
+    name      TEXT NOT NULL,
+    roles     TEXT NOT NULL,
+    note      TEXT,
+    PRIMARY KEY (accession, seq)
+);
+CREATE TABLE IF NOT EXISTS formd_load (
+    quarter   TEXT PRIMARY KEY,
+    source    TEXT NOT NULL,
+    loaded_at TEXT NOT NULL,
+    notices   INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS formd_filing_offering ON formd_filing (offering);
+CREATE INDEX IF NOT EXISTS formd_filing_quarter ON formd_filing (quarter);
+CREATE INDEX IF NOT EXISTS formd_issuer_cik ON formd_issuer (cik);
 """
 
 UPSERT_ENTITY = """
@@ -117,6 +161,12 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 LOG_LOAD = """
 INSERT OR REPLACE INTO load_log (quarter, source, loaded_at, filings, owners, transactions)
 VALUES (?, ?, ?, ?, ?, ?)
+"""
+# After a reload: drop entities that no loaded filing of any kind mentions any more.
+DELETE_ORPHAN_ENTITIES = """
+DELETE FROM entity WHERE cik NOT IN (SELECT issuer_cik FROM filing)
+    AND cik NOT IN (SELECT owner_cik FROM role)
+    AND cik NOT IN (SELECT cik FROM formd_issuer)
 """
 _REBUILD_LINKS = """
 INSERT INTO link (owner_cik, issuer_cik, director, officer, ten_pct, other, title,
@@ -346,7 +396,8 @@ def search(conn: sqlite3.Connection, text: str, limit: int = 15) -> list[tuple[E
     rows = conn.execute(
         f"""SELECT {_ENTITY},
                    (SELECT COUNT(*) FROM filing f WHERE f.issuer_cik = e.cik)
-                   + (SELECT COUNT(*) FROM role r WHERE r.owner_cik = e.cik) AS activity
+                   + (SELECT COUNT(*) FROM role r WHERE r.owner_cik = e.cik)
+                   + (SELECT COUNT(*) FROM formd_issuer d WHERE d.cik = e.cik) AS activity
               FROM entity e
              WHERE {" AND ".join([match] * len(words))}
              ORDER BY upper(coalesce(e.ticker, '')) = upper(?) DESC, activity DESC, e.display
@@ -572,11 +623,13 @@ def largest_trades(
 
 
 def activity(conn: sqlite3.Connection) -> dict[int, int]:
-    """How many filings each entity appears in, as company or as insider."""
+    """How many filings each entity appears in, as company, insider or Form D issuer."""
     counts: dict[int, int] = defaultdict(int)
     for cik, n in conn.execute("SELECT issuer_cik, COUNT(*) FROM filing GROUP BY issuer_cik"):
         counts[cik] += n
     for cik, n in conn.execute("SELECT owner_cik, COUNT(*) FROM role GROUP BY owner_cik"):
+        counts[cik] += n
+    for cik, n in conn.execute("SELECT cik, COUNT(*) FROM formd_issuer GROUP BY cik"):
         counts[cik] += n
     return counts
 

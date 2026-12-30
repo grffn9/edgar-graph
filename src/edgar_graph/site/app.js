@@ -348,6 +348,7 @@
             linkTable(insiderOf),
           )
         : null,
+      offeringSection(e),
       section(
         "Transactions",
         e.tx_total > e.tx.length ? `The latest ${fmtCount.format(e.tx.length)} of ${fmtCount.format(e.tx_total)}.` : null,
@@ -355,6 +356,64 @@
           ? tradeTable(e.tx, cols)
           : el("p", { class: "muted" }, "No transactions in the loaded filings. A Form 3 lists holdings only."),
       ),
+    );
+  }
+
+  // ---------- private offerings (Form D) ----------
+
+  function offeringSection(e) {
+    if (!e.offerings) return null;
+    const total = e.offerings_total;
+    const source = (n) => external(n.url, `Form ${n.form}`, `SEC filing ${n.acc}`);
+    const row = (label, ...value) => el("tr", {}, el("th", { scope: "row" }, label), el("td", {}, value));
+    const person = ([name, roles, note]) =>
+      el("li", {}, name, el("span", { class: "muted" }, ` — ${[...roles, note].filter(Boolean).join(", ") || "role not given"}`));
+    const card = (o) => {
+      const goal = o.indefinite ? "Indefinite" : o.amount == null ? "Not given" : fmtMoney.format(o.amount);
+      const people = el("ul", { class: "people" }, o.people.map(person));
+      return el(
+        "div",
+        { class: "table-wrap offering" },
+        el(
+          "table",
+          {},
+          el(
+            "tbody",
+            {},
+            row("Latest notice", `${o.filed} · `, source(o)),
+            row("Amount offered", goal),
+            row("Sold so far", o.sold == null ? "Not given" : fmtMoney.format(o.sold)),
+            row("First sale", o.first_sale || (o.yet ? "Yet to occur" : "Not given")),
+            o.investors != null ? row("Investors so far", fmtCount.format(o.investors)) : null,
+            o.minimum ? row("Minimum investment", fmtMoney.format(o.minimum)) : null,
+            o.industry ? row("Industry or fund type", o.industry) : null,
+            o.securities.length ? row("Securities", o.securities.join(", ")) : null,
+            o.exemptions.length ? row("Exemption claimed", o.exemptions.join(", ")) : null,
+            o.with.length ? row("Issued with", joined(o.with.map(entityLink))) : null,
+            o.people.length
+              ? row(
+                  "Related persons",
+                  o.people.length > 8
+                    ? el("details", {}, el("summary", {}, plural(o.people.length, "name")), people)
+                    : people,
+                )
+              : null,
+            o.earlier.length
+              ? row("Earlier notices", joined(o.earlier.map((n) => el("span", {}, `${n.filed} · `, source(n)))))
+              : null,
+          ),
+        ),
+      );
+    };
+    return section(
+      "Private offerings",
+      "Fundraises reported on Form D, from the latest loaded notice of each. Related persons are the executives, " +
+        "directors and promoters the notice names. The SEC's data gives no ID for them, so they are shown as text " +
+        "and are not matched to anyone else on this site." +
+        (total > e.offerings.length
+          ? ` Showing the latest ${fmtCount.format(e.offerings.length)} of ${fmtCount.format(total)}.`
+          : ""),
+      e.offerings.map(card),
     );
   }
 
@@ -526,6 +585,16 @@
           `, which hold every Form 3, 4 and 5 as filed. Loaded here: ${meta.quarters.join(", ")} (filed ` +
             `${meta.first_filed} to ${meta.last_filed}). Each transaction links to its filing on sec.gov.`,
         ),
+        meta.formd?.quarters
+          ? el(
+              "p",
+              {},
+              "Private offerings come from the SEC's ",
+              external("https://www.sec.gov/data-research/sec-markets-data/form-d-data-sets", "Form D data sets"),
+              `. Loaded here: ${meta.formd.quarters.join(", ")} (${plural(meta.formd.notices, "notice")}). An amended ` +
+                "notice is shown in place of the ones it amends, which stay linked under it.",
+            )
+          : null,
         el("h2", {}, "Reading the tables"),
         el(
           "ul",
