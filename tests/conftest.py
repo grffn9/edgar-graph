@@ -6,12 +6,13 @@ whose Form 3 lists holdings only. Street addresses are included so tests can pro
 never reach the database or the exported site.
 """
 
+import json
 import zipfile
 from pathlib import Path
 
 import pytest
 
-from edgar_graph import load, store
+from edgar_graph import export, load, store
 
 COLUMNS = {
     "SUBMISSION.tsv": (
@@ -282,6 +283,12 @@ def write_dataset(path: Path, rows: dict[str, list[dict]] = ROWS) -> Path:
             ]
             archive.writestr(member, "\n".join(lines) + "\n")
     return path
+
+
+def entity_page(site: Path, cik: int) -> dict:
+    """An entity's page data, from the file it shares with others on an exported site."""
+    path = site / "data" / "e" / f"{export.shard_of(cik)}.json"
+    return json.loads(path.read_text(encoding="utf-8"))[str(cik)]
 
 
 @pytest.fixture(autouse=True)

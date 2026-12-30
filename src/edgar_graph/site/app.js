@@ -65,6 +65,13 @@
     return cache.get(path);
   }
 
+  // One file holds the pages of every entity whose CIK leaves the same remainder (see export.py).
+  async function getEntity(cik, shards) {
+    const pages = await getJSON(`data/e/${cik % shards}.json`);
+    if (!pages[cik]) throw new Error(`no page for CIK ${cik}`);
+    return pages[cik];
+  }
+
   const plural = (n, one, many = `${one}s`) => `${fmtCount.format(n)} ${n === 1 ? one : many}`;
   const shares = (v) => (v == null ? "" : fmtShares.format(v));
   const price = (v) => (v ? fmtPrice.format(v) : "");
@@ -129,7 +136,7 @@
   }
 
   // The entity's data with everything filed after `asOf` taken out. The connections map keeps only
-  // its first ring: the file has no dates for the second one.
+  // its first ring: the export has no dates for the second one.
   function entityAsOf(e) {
     const links = filedBy(e.links, (l) => l.first)
       .map((l) => ({ ...l, later: l.last > asOf }))
@@ -461,7 +468,7 @@
     );
   }
 
-  // `held` is the entity file as it is; `e` is what the page may show of it (see entityAsOf).
+  // `held` is the entity's data as exported; `e` is what the page may show of it (see entityAsOf).
   function transactionSection(e, held, cols, meta) {
     const cutOff = held.tx_total > held.tx.length;
     if (!held.events) {
@@ -490,7 +497,8 @@
 
   async function renderEntity(cik) {
     const { hash } = location;
-    const [held, meta] = await Promise.all([getJSON(`data/e/${cik}.json`), getJSON("data/meta.json")]);
+    const meta = await getJSON("data/meta.json");
+    const held = await getEntity(cik, meta.shards);
     if (location.hash !== hash) return; // the reader moved on, perhaps to another date
     const e = asOf ? entityAsOf(held) : held;
     const cutOff = held.tx_total > held.tx.length;
