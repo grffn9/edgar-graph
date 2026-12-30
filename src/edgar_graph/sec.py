@@ -4,13 +4,15 @@ import gzip
 import http.client
 import os
 import re
+import shutil
 import time
 import urllib.error
 import urllib.request
 import zlib
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 USER_AGENT_ENV = "EDGAR_USER_AGENT"
 DATASET_PAGE = "https://www.sec.gov/data-research/sec-markets-data/insider-transactions-data-sets"
@@ -20,6 +22,21 @@ KNOWN_FOLDERS = (
     "https://www.sec.gov/files/datastandardsinnovation/data/insider-transactions-data-sets/",
     "https://www.sec.gov/files/structureddata/data/insider-transactions-data-sets/",
 )
+
+
+@dataclass(frozen=True)
+class Dataset:
+    """A family of quarterly zips: the page that lists them, their folders and file names."""
+
+    page: str
+    folders: tuple[str, ...]
+    suffix: str
+    label: str
+
+
+INSIDERS = Dataset(DATASET_PAGE, KNOWN_FOLDERS, "form345", "insider data")
+SUBMISSIONS_URL = "https://www.sec.gov/Archives/edgar/daily-index/bulkdata/submissions.zip"
+COMPANYFACTS_URL = "https://www.sec.gov/Archives/edgar/daily-index/xbrl/companyfacts.zip"
 MIN_INTERVAL = 0.15  # seconds between requests: under 7 a second; the SEC allows 10
 
 _QUARTER = re.compile(r"^(\d{4})q([1-4])$")
@@ -72,15 +89,20 @@ class SecClient:
         self._open = opener
         self._last = float("-inf")
 
-    def get(self, url: str) -> bytes:
+    def get(self, url: str, sink: BinaryIO | None = None) -> bytes:
+        """Fetch a page. With a sink, stream it there instead, for files too big for memory."""
         wait = self._last + self.min_interval - time.monotonic()
         if wait > 0:
             time.sleep(wait)
+        encoding = "identity" if sink else "gzip"
         request = urllib.request.Request(
-            url, headers={"User-Agent": self.agent, "Accept-Encoding": "gzip"}
+            url, headers={"User-Agent": self.agent, "Accept-Encoding": encoding}
         )
         try:
             with self._open(request, timeout=120) as response:
+                if sink:
+                    _stream(response, sink, url)
+                    return b""
                 body = response.read()
                 if response.headers.get("Content-Encoding", "").lower() == "gzip":
                     body = gzip.decompress(body)
@@ -115,33 +137,43 @@ def text(body: bytes) -> str:
         return body.decode("latin-1")
 
 
-def find_zip_link(html: str, quarter: str) -> str | None:
-    """Pull a quarter's zip link out of the SEC data-set page."""
-    match = re.search(rf'href="([^"]*/{re.escape(quarter)}_form345\.zip)"', html, re.IGNORECASE)
+def _stream(response: Any, sink: BinaryIO, url: str) -> None:
+    start = sink.tell()
+    shutil.copyfileobj(response, sink, 1024 * 1024)
+    expected = response.headers.get("Content-Length")
+    if expected and sink.tell() - start != int(expected):
+        raise SecError(f"The download of {url} was cut short. Try again")
+
+
+def find_zip_link(html: str, quarter: str, suffix: str = INSIDERS.suffix) -> str | None:
+    """Pull a quarter's zip link out of an SEC data-set page (a few end in a number: _d_0.zip)."""
+    name = rf"{re.escape(quarter)}_{re.escape(suffix)}(?:_\d+)?\.zip"
+    match = re.search(rf'href="([^"]*/{name})"', html, re.IGNORECASE)
     if not match:
         return None
     link = match.group(1)
     return link if link.startswith("http") else "https://www.sec.gov" + link
 
 
-def candidate_urls(client: SecClient, quarter: str) -> list[str]:
+def candidate_urls(client: SecClient, quarter: str, dataset: Dataset = INSIDERS) -> list[str]:
     try:
-        page = client.get(DATASET_PAGE).decode("utf-8", errors="replace")
+        page = client.get(dataset.page).decode("utf-8", errors="replace")
     except NotFound:
         page = ""
-    found = find_zip_link(page, quarter)
-    urls = ([found] if found else []) + [
-        f"{folder}{quarter}_form345.zip" for folder in KNOWN_FOLDERS
-    ]
+    found = find_zip_link(page, quarter, dataset.suffix)
+    urls = [found] if found else []
+    urls += [f"{folder}{quarter}_{dataset.suffix}.zip" for folder in dataset.folders]
     return list(dict.fromkeys(urls))
 
 
-def download_quarter(client: SecClient, quarter: str, dest_dir: Path) -> Path:
+def download_quarter(
+    client: SecClient, quarter: str, dest_dir: Path, dataset: Dataset = INSIDERS
+) -> Path:
     """Download one quarter's zip into dest_dir. Later calls reuse the file."""
-    dest = dest_dir / f"{quarter}_form345.zip"
+    dest = dest_dir / f"{quarter}_{dataset.suffix}.zip"
     if dest.exists():
         return dest
-    for url in candidate_urls(client, quarter):
+    for url in candidate_urls(client, quarter, dataset):
         try:
             body = client.get(url)
         except NotFound:
@@ -154,5 +186,28 @@ def download_quarter(client: SecClient, quarter: str, dest_dir: Path) -> Path:
         partial.replace(dest)
         return dest
     raise SecError(
-        f"The SEC hasn't published {quarter} yet. Published quarters are listed at {DATASET_PAGE}"
+        f"The SEC hasn't published {quarter} {dataset.label} yet. "
+        f"Published quarters are listed at {dataset.page}"
     )
+
+
+def download_submissions(client: SecClient, dest_dir: Path) -> Path:
+    """Download tonight's submissions.zip (over 1 GB), replacing any earlier one when complete."""
+    return download_bulk(client, SUBMISSIONS_URL, dest_dir)
+
+
+def download_bulk(client: SecClient, url: str, dest_dir: Path) -> Path:
+    """Stream a nightly bulk zip to dest_dir, replacing any earlier one when complete."""
+    dest = dest_dir / url.rpartition("/")[2]
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    partial = dest.with_suffix(".part")
+    try:
+        with partial.open("w+b") as file:
+            client.get(url, sink=file)
+            file.seek(0)
+            if file.read(2) != b"PK":
+                raise SecError(f"sec.gov sent something other than a zip file for {url}")
+        partial.replace(dest)
+    finally:
+        partial.unlink(missing_ok=True)
+    return dest

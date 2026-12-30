@@ -46,9 +46,9 @@ Transactions (10 most recent of 23)
   ...
 ```
 
-The site adds search, a page for every company, person and fund (a connections map, roles, and up to 300 of the latest transactions, each with its sec.gov link), a home page with the largest purchases and sales and the directors on the most boards, and an About page that explains the method and every transaction code.
+The site adds search, a page for every company, person and fund (a connections map, roles, up to 300 of the latest transactions, each with its sec.gov link, and any proposed sales, private offerings, company events, annual figures, company details and outside facts you've loaded), a home page with the largest purchases and sales and the directors on the most boards, and an About page that explains the method and every transaction code.
 
-Version 1 covers Forms 3, 4 and 5, loaded from the SEC's quarterly [insider transactions data sets](https://www.sec.gov/data-research/sec-markets-data/insider-transactions-data-sets), which go back to 2006q1. [docs/roadmap.md](docs/roadmap.md) covers what comes next: ownership filings (13D/13G, 13F), private fundraising (Form D), corporate events (8-K) and links to public officials.
+Version 1 covers Forms 3, 4 and 5, loaded from the SEC's quarterly [insider transactions data sets](https://www.sec.gov/data-research/sec-markets-data/insider-transactions-data-sets), which go back to 2006q1. `update` adds newer filings day by day from the EDGAR daily index, along with Form 144 notices of proposed sales. Optional commands add private fundraises from the SEC's [Form D data sets](https://www.sec.gov/data-research/sec-markets-data/form-d-data-sets), each company's industry, listed tickers and former names from its bulk submissions file, events companies reported on Form 8-K from that same file, annual revenue, net income and shares outstanding from its XBRL company facts file, and links to [Wikidata](https://www.wikidata.org/) and parent companies from [GLEIF](https://www.gleif.org/), which are labeled as coming from outside the SEC. [docs/roadmap.md](docs/roadmap.md) covers what comes next: ownership filings (13D/13G, 13F) and links to public officials.
 
 ## Install
 
@@ -88,11 +88,55 @@ The same command loads Form 144 notices of proposed sales, shown apart from tran
 
 This has been tested on invented filings only, not yet against live sec.gov. [docs/daily-top-up.md](docs/daily-top-up.md) covers how it works and what it skips.
 
+Optionally add private fundraises (Form D, from 2008q1). They're an addition to the insider filings, so load at least one `ingest` quarter too:
+
+```bash
+uv run edgar-graph ingest-formd 2026q3
+```
+
+Each issuer of a Form D becomes a company or fund in the graph, which adds a page per issuer to an exported site.
+
+Optionally add each company's industry, listed tickers and former names, from the SEC's nightly bulk file of company submissions:
+
+```bash
+uv run edgar-graph companies            # downloads submissions.zip (over 1 GB) to data/raw/ once
+uv run edgar-graph companies --refresh  # downloads tonight's copy instead of reusing that one
+```
+
+It covers the companies in the graph at that moment, so run it after `ingest`, `update` and `ingest-formd`, and again after loading more filings.
+
+Optionally add events that companies reported on Form 8-K, from that same file:
+
+```bash
+uv run edgar-graph events            # reuses data/raw/submissions.zip, or downloads it
+```
+
+This reads the item numbers in each 8-K's metadata, not its text, and keeps five of them: bankruptcy or receivership (1.03), completed acquisitions and disposals (2.01), changes of auditor (4.01), earlier financial statements that should no longer be relied on (4.02), and changes in directors, officers or officer pay (5.02). A company's page then lists them by date among its transactions. Like `companies`, it covers the companies in the graph at that moment, and running it again replaces what was loaded.
+
+Optionally add each company's annual revenue, net income and shares outstanding, from the SEC's nightly bulk file of XBRL facts:
+
+```bash
+uv run edgar-graph financials            # downloads companyfacts.zip (over 1 GB) to data/raw/ once
+uv run edgar-graph financials --refresh  # downloads tonight's copy instead of reusing that one
+```
+
+Like `companies`, it covers the companies in the graph at that moment, and running it again replaces what was loaded.
+
+Optionally add facts from outside the SEC, matched by CIK only and labeled with their source:
+
+```bash
+uv run edgar-graph wikidata   # Wikidata items, and legal entity IDs (LEIs) of companies and funds
+uv run edgar-graph gleif      # direct and ultimate parents of those LEIs
+```
+
+Run them in that order after loading filings, and both again after loading more. Each downloads one file to `data/raw/` and reuses it until you pass `--refresh`; `--file` loads one you already have. The requests name only this tool and never send `EDGAR_USER_AGENT`. Wikimedia asks automated clients for a contact and may refuse a request without one, so add `--contact` with a web address or email you're happy to share if that happens.
+
 Look up a company, person or fund by ticker, CIK or name:
 
 ```bash
 uv run edgar-graph show AAPL        # roles, connected companies and recent transactions
-uv run edgar-graph search "cook"    # find by any part of a name or ticker
+uv run edgar-graph show AAPL --as-of 2026-09-15   # only what had been filed by that date
+uv run edgar-graph search "cook"    # find by any part of a name (former names too) or ticker
 uv run edgar-graph stats            # what's loaded
 ```
 
@@ -105,9 +149,72 @@ $ uv run edgar-graph serve public
 Serving public at http://127.0.0.1:8000/  (Ctrl+C to stop)
 ```
 
+### What was public on a date
+
+Each entity page has a date box, and the date goes in the address (`#/e/320193?asof=2026-09-15`), so the view can be linked. It goes by filing date, not trade or event date: a trade made on the 10th and filed on the 14th is missing on the 12th, and so is an amendment filed later. The browser filters the entity file the site already has, so this adds no files to an export. What that means:
+
+- Transactions, insiders, company events and Form 144 and Form D notices filed later are left out, and counts cover only what is left. The map draws direct connections only, because the file has no dates for the second step.
+- A trade is marked as amended, or a Form 144 notice as replaced, only if the latest amendment of it had been filed by then. The file has only the latest one, so with several amendments a mark that an earlier one had already earned is missing too. The earlier amendment's own rows are still listed.
+- An entity file holds its latest 300 transactions by trade date, 100 event filings by event date and 100 Form 144 notices by filing date. When older ones are missing the page says so, and it doesn't claim there were none.
+- An annual figure goes by the latest report that gives it, the only one kept. A figure given again in a later report is therefore left out, even if an earlier report had made it public by then, and the page says so.
+- Facts without a filing date are marked "current": company details, facts from outside the SEC, and the role and title of an insider who also filed later. Names and tickers are always the latest.
+- A fundraise amended later shows its earlier notices without amounts, because the file has only the latest notice's facts.
+- The home page always shows the latest.
+
+`show --as-of` works from the database instead, so its roles, titles, counts, second-step connections, amendment marks, events and Form 144 and Form D facts are exactly those of the date. Annual figures have the same limit as on the pages. Names, tickers, company details and facts from outside the SEC are still the current ones. Neither can show insider filings from before the first loaded quarter, and after a daily top-up some days in between may be missing.
+
+### Open-data downloads
+
+Add open-data downloads to the site (optional):
+
+```bash
+uv run edgar-graph downloads public
+```
+
+This writes `public/downloads/`: a dated SQLite file, a CSV of each table, and a README that describes every column, the loaded quarters and days, and the known limits. The site's About page links them once they exist. Run it again after loading more data; earlier days' files stay until you delete them.
+
+Only the tables and columns in the `PUBLISHED` list in `downloads.py` are written: `entity`, `filing`, `role`, `txn` and `link`, plus `superseded` and `amended` (the trades and filings that a later amendment appears to restate or amend) when there are any, `form144_notice` and `form144_line` once Form 144 notices are loaded, `formd_filing` and `formd_issuer` once Form D data is loaded, `company_detail`, `company_listing` and `former_name` once company details are, `company_event` once events are, `financial` once annual figures are, and `wikidata_item` and `gleif_parent` once those sources are. To publish another table, describe it as a `Table` and add it to that list. Free text typed by filers (remarks, officer titles, security names, the account names on Form 144 notices) and the people named on Form D notices are left out. One exception: someone known only from Form 144 has no other name, so `entity` holds the one typed on the notice.
+
+### Datasette
+
+[Datasette](https://datasette.io) is a free program that lets people filter the tables and run queries in the browser. To try it on your computer:
+
+```bash
+uv run edgar-graph downloads public
+uv run edgar-graph datasette public
+uvx datasette -i data/datasette/edgar-graph.db -m data/datasette/metadata.json --setting sql_time_limit_ms 5000
+```
+
+Then open http://127.0.0.1:8001/. The setting gives a query 5 seconds instead of 1, which a graph of several years can need. The `datasette` command writes only those two files. The database is a copy of the latest file in `public/downloads/`, so remarks, officer titles, security names, Form 144 account names and the people named on Form D notices were never in it, and it refuses a file that holds anything off the `PUBLISHED` list. `metadata.json` describes every table and column and holds these example queries:
+
+| Query | Question |
+|---|---|
+| `find` | Which company, person or fund has this name or ticker? |
+| `company_insiders` | Who are a company's insiders? |
+| `company_transactions` | What did a company's insiders report? |
+| `several_boards` | Who is a director of more than one company? |
+| `shared_directors` | Which companies share a director with this one? |
+| `several_buyers` | Where did several insiders buy in the same month? |
+| `sold_half_or_more` | Who sold half or more of a holding? |
+| `private_offerings` | Which private offerings were reported? (once Form D data is loaded) |
+
+None of them ranks trades by dollar value, because prices in the downloads aren't checked. To add a query, add a `Query` to the list in `datasette.py`. Run both commands again after loading more data, and restart Datasette.
+
+Datasette runs on a server, unlike the static site, and no public copy is hosted yet.
+
 ## Publish
 
 `public/` is plain static files, so any static host works: GitHub Pages, Netlify or a storage bucket. One quarter is about 28,000 files and 120 MB. Some free hosts cap the number of files (Cloudflare Pages allows 20,000), so check before loading many quarters.
+
+### RSS feeds
+
+Feeds are off by default. They need the site's public address, because a feed's links must be complete:
+
+```bash
+uv run edgar-graph export public --site-url https://example.org/insiders/ --feeds 200
+```
+
+A feed covers insider filings (Forms 3, 4 and 5), however they were loaded, not Form 144 or Form D notices. Each feed is one more file (`feeds/<CIK>.xml`), so only a limited number of companies, people and funds get one: those with the most filings in the last 90 days of the loaded data, 500 unless `--feeds` says otherwise. A page with a feed links to it. A feed lists the entity's 30 latest filings, each linked to sec.gov, with amendments labeled and trades marked when a later amendment appears to restate them. An item's ID is the filing's accession number, so exporting again doesn't bring back old filings as new. An entity that drops out of the busiest group loses its feed at the next export, so keep the limit steady or raise it once people subscribe.
 
 ## How it works
 
@@ -116,14 +223,23 @@ Serving public at http://127.0.0.1:8000/  (Ctrl+C to stop)
 | `sec.py` | Checks the User-Agent, spaces requests (under 7 a second; the SEC allows 10), finds and downloads a quarter's zip |
 | `load.py` | Reads the zip's tab-separated tables into SQLite in one transaction; reloading a quarter replaces it |
 | `daily.py` | Reads the EDGAR daily index and each new filing's XML into the same tables; the quarter's data set replaces these rows later |
-| `store.py` | Schema and graph queries: links, transactions, two-hop neighborhoods, directors on several boards, largest trades, price check |
 | `form144.py` | Reads Form 144 notices of proposed sales from the same daily index into their own tables |
 | `amendments.py` | Finds the filing each amendment corrects and pairs their trades |
+| `formd.py` | Downloads, loads and queries the Form D data sets, in their own `formd_*` tables |
+| `submissions.py` | Streams the SEC's bulk `submissions.zip` and `companyfacts.zip`, one company file at a time, without holding the file list in memory |
+| `companies.py` | Picks former names, listed tickers and industry out of `submissions.zip` for companies in the graph, and searches former names |
+| `events.py` | Picks a few Form 8-K item numbers out of the same file as dated company events |
+| `financials.py` | Picks annual revenue, net income and shares outstanding out of the SEC's bulk `companyfacts.zip` for companies in the graph |
+| `outside.py` | Downloads and loads Wikidata items, legal entity IDs and GLEIF parents, in their own tables |
+| `store.py` | Schema and graph queries: links, transactions, two-hop neighborhoods, directors on several boards, largest trades, price check |
 | `names.py` | Readable names ("COOK TIMOTHY D" becomes "Timothy D Cook"), person or organization guess, ticker cleanup |
 | `export.py` | Writes the site: the app files plus one JSON file per entity |
+| `rss.py` | Writes the optional RSS feeds of recent insider filings |
+| `downloads.py` | Writes the dated SQLite and CSV files from an explicit list of tables and columns |
+| `datasette.py` | Copies the published SQLite file for Datasette, with table descriptions and example queries |
 | `site/` | `index.html`, `app.js`, `style.css`, with no frameworks and no CDNs |
 
-The graph: entities (company, person, organization) keyed by the SEC's CIK, filings, per-filing roles (director, officer, 10% owner, other), transactions, and a `link` table that rolls roles up per insider and company with first and last filing dates. `data/edgar-graph.db` is ordinary SQLite, so any SQLite tool can query it.
+The graph: entities (company, person, organization) keyed by the SEC's CIK, filings, per-filing roles (director, officer, 10% owner, other), transactions, and a `link` table that rolls roles up per insider and company with first and last filing dates. Form 144 and Form D notices, company details, company events, annual figures and facts from outside the SEC sit in their own tables and add no links. `data/edgar-graph.db` is ordinary SQLite, so any SQLite tool can query it.
 
 ## Accuracy and privacy
 
@@ -131,8 +247,25 @@ The graph: entities (company, person, organization) keyed by the SEC's CIK, fili
 - Identity is the SEC's CIK only; people are never merged by name. Readable names are a heuristic, and each entity's own page also shows the filed name.
 - Prices are typed by hand, so the largest-trade lists only include trades priced within 3× of the median price reported by at least three other filers at the same company. Each member of a joint filing counts as a filer, so this catches typing errors but isn't independent confirmation. Trades outside that range are marked "unusual price". Trades at one company with the same date, shares and price are listed once, with every filer. That is usually one block reported several times, but two separate identical trades would merge too.
 - Form 144 notices are listed as proposed sales, apart from transactions. A notice is not a sale, so they are never matched to Form 4 trades, added to them or used to call anyone an insider. See [docs/form-144.md](docs/form-144.md).
-- The filings' street address columns are never stored in the graph or published. The downloaded zip in `data/raw/` still has them, and free-text remarks are kept in the database as filed but not exported.
+- Industry, listed tickers and former names are the SEC's own record of a company. Only companies' entries are read, never those of people or funds. A former name that differs from the current one only in case or punctuation is stored but not shown. `show` accepts an old name only if one company alone has used it; `search` lists them all.
+- A company event is an item number from an 8-K's metadata, dated by the event date the filer gave (or the filing date if there is none). An item can cover several things: 5.02 includes departures, appointments and pay arrangements, and the number doesn't say which. Events and transactions are listed together by date only, and nothing presents one as the cause of the other. Amendments (8-K/A) are labeled and listed as well as the original. 8-Ks from before 23 August 2004 used other item numbers and are left out. The reader follows the documented layout of the submissions file and has been tested on invented files, not yet on the real one.
+- Annual figures come only from annual reports (10-K, 10-KT, 20-F, 40-F and their amendments) and cover about a year, because a 10-Q mixes three-month and year-to-date numbers. Each keeps its period, unit, XBRL tag and filing. The latest filing that gives a figure is shown, with a note when an earlier filing gave a different number under the same tag. Different numbers aren't called errors: a sold business or a new accounting rule changes past years too.
+- Companies tag the same figure differently, so `financials.py` has an ordered list of tags for each. The first one a filing uses is taken, and tags are never added up. So revenue isn't measured the same way everywhere, and net income includes minority owners' share at companies that tag only that. Banks that report no total get no revenue figure rather than their fee income alone. Share counts aren't adjusted for later splits, and companies that report each share class separately often have none.
+- The annual figures reader follows public descriptions of the file's layout. It has been tested on invented files, not yet on the real download.
+- Form D notices name executives, directors and promoters, but the data sets give no CIK for them. They are shown as text on the offering, never as people in the graph and never matched to anyone by name, and they are left out of the downloads.
+- Notices of the same fundraise are shown as one offering with the latest notice's facts and links to the earlier ones. Notices are grouped when an amendment names the notice it amends (and they share an issuer), or when one issuer filed identical facts twice. An amendment that names no earlier notice is listed on its own.
+- The Form D reader follows the SEC's published [field reference](https://www.sec.gov/files/Form_D.pdf). It has been tested on invented files in that layout, not yet on a real download.
+- Facts from outside the SEC sit in their own section, with links to their source, and add nothing to the graph's links:
+  - Wikidata items are matched by the SEC CIK they list (property P5531), never by name. A CIK that several items share is left out, and so is one that is a person in only one of the two sources. For people, only the item ID is stored.
+  - No open SEC or GLEIF file was found that ties a CIK to a legal entity ID, so the LEI is the one on the same Wikidata item (P1278). Volunteers edit Wikidata, so an LEI is kept only if its statement cites a source, its check digits are valid, and the CIK, item and LEI pair up one to one.
+  - A GLEIF parent is one that includes the company in its consolidated accounts. Only active relationships with a current registration are used. A company without a parent here may still have one: parents without an LEI and lapsed records aren't covered.
+  - The readers follow the published layouts (SPARQL JSON results and GLEIF's RR-CDF 2.1). They have been tested on invented files, and neither the query nor the downloads have been run against the live services yet.
+- The filings' street address columns are never stored in the graph or published. The same goes for the addresses and phone numbers in the company file and on Form D and Form 144 notices. The downloaded zips in `data/raw/` still have them, filings fetched by `update` are never written to disk, and free-text remarks are kept in the database as filed but not exported to the site or the downloads.
 - Nothing here is investment advice.
+
+## Report an error
+
+Every page of the site has a "Report an error" link, which opens a public [GitHub form](https://github.com/grffn9/edgar-graph/issues/new?template=data-error.yml). [CORRECTIONS.md](CORRECTIONS.md) explains what can be fixed here and what needs an amended SEC filing, and logs every correction.
 
 ## Develop
 
@@ -149,4 +282,6 @@ CI runs the tests, ruff and mypy on every pull request and every push to `main`.
 
 ## License
 
-[MIT](LICENSE)
+The code is [MIT](LICENSE). A license for the data hasn't been chosen yet.
+
+Two optional sources have their own terms. [Wikidata](https://www.wikidata.org/wiki/Wikidata:Licensing)'s structured data and [GLEIF](https://www.gleif.org/en/meta/lei-data-terms-of-use)'s LEI data are both published under [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/), which asks for no attribution. Wikidata still [asks to be credited](https://www.wikidata.org/wiki/Wikidata:Data_access), and GLEIF asks users not to suggest that it supports their service, so the site and the downloads name both and say neither endorses them. No logos are used.

@@ -13,6 +13,7 @@
   let index = null;
   let shown = [];
   let active = -1;
+  let asOf = null; // "YYYY-MM-DD" from the address (#/e/1000?asof=2026-08-15), or null for the latest
 
   const fmtCount = new Intl.NumberFormat("en-US");
   const fmtShares = new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 });
@@ -69,7 +70,7 @@
   const price = (v) => (v ? fmtPrice.format(v) : "");
   const money = (v) => (v ? fmtMoney.format(v) : "");
   const cut = (text, n) => (text.length > n ? `${text.slice(0, n - 1)}…` : text);
-  const href = (cik) => `#/e/${cik}`;
+  const href = (cik, day = asOf) => `#/e/${cik}${day ? `?asof=${day}` : ""}`; // links keep the chosen date
   const joined = (nodes, sep = ", ") => nodes.flatMap((node, i) => (i ? [sep, node] : [node]));
   const listWords = (words) =>
     words.length < 2 ? words.join("") : `${words.slice(0, -1).join(", ")} and ${words.at(-1)}`;
@@ -111,6 +112,162 @@
       parts.push(`${plural(meta.skipped, "filing")} could not be read and ${meta.skipped === 1 ? "is" : "are"} not shown`);
     }
     return parts.join("; ");
+  }
+
+  // Points the page head at the entity's RSS feed, so browsers and readers can find it.
+  function setFeedLink(path, title) {
+    document.head.querySelector('link[rel="alternate"][type="application/rss+xml"]')?.remove();
+    if (path) document.head.append(el("link", { rel: "alternate", type: "application/rss+xml", title, href: path }));
+  }
+
+  // ---------- as-of date ----------
+
+  // On an entity page, `asOf` is the filing date the reader chose. Every section of that page must
+  // then show only what had been filed by that date, or say plainly that it can't:
+  //   - Pass rows that have a filing date through filedBy(). With no date chosen it returns them
+  //     all, so a section can call it always: filedBy(e.things) or filedBy(e.things, (x) => x.first).
+  //     Use the date a row was FILED, never the trade, event or period date.
+  //   - Count and total the filtered rows. A stored total (such as tx_total) includes later filings.
+  //   - Put currentTag() beside a fact with no filing date (when asOf is set), or leave it out.
+  //   - Pass rows that a later amendment can mark through unmarked(). The mark itself is a later fact.
+  //   - If the page holds only the latest rows of a longer list, say so: the older ones it lacks
+  //     may be the ones the chosen date needs.
+  function filedBy(rows, filed = (row) => row.filed) {
+    return asOf ? rows.filter((row) => filed(row) && filed(row) <= asOf) : rows;
+  }
+
+  // Takes off marks made by an amendment filed after `asOf` (see trade_json in export.py and _json
+  // in form144.py). Only the latest amendment is in the file, so a mark an earlier one had already
+  // earned goes too. asOfNotice says so on every dated page, whether or not that happened here.
+  function unmarked(row) {
+    const later = (filed) => asOf && !(filed <= asOf);
+    const out = { ...row };
+    if (out.by && later(out.by_filed)) for (const key of ["by", "by_filed", "by_url"]) delete out[key];
+    if (out.am && later(out.am_filed)) for (const key of ["am", "am_filed", "am_url"]) delete out[key];
+    return out;
+  }
+
+  function currentTag() {
+    if (!asOf) return null;
+    return el("span", { class: "tag", title: `The latest information, which may be newer than ${asOf}.` }, "current");
+  }
+
+  function validDay(text) {
+    const time = /^\d{4}-\d\d-\d\d$/.test(text) ? Date.parse(`${text}T00:00:00Z`) : NaN;
+    return !Number.isNaN(time) && new Date(time).toISOString().startsWith(text);
+  }
+
+  // The entity's data with everything filed after `asOf` taken out. The connections map keeps only
+  // its first ring: the file has no dates for the second one.
+  function entityAsOf(e) {
+    const links = filedBy(e.links, (l) => l.first)
+      .map((l) => ({ ...l, later: l.last > asOf }))
+      .sort((p, q) => q.first.localeCompare(p.first)); // not by latest filing, which gives later ones away
+    const drawn = links.slice(0, 20);
+    const tx = filedBy(e.tx).map(unmarked);
+    return {
+      ...e,
+      links,
+      tx,
+      tx_restated: tx.filter((t) => t.by).length,
+      events: e.events && filedBy(e.events),
+      financials: e.financials && filedBy(e.financials),
+      notices: e.notices && filedBy(e.notices).map(unmarked),
+      feed: null, // lists only the newest filings
+      graph: {
+        nodes: [
+          { id: e.cik, label: e.display, kind: e.kind, ring: 0 },
+          ...drawn.map(({ ent: [id, label, kind] }) => ({ id, label, kind, ring: 1 })),
+        ],
+        edges: drawn.map((l) => [e.cik, l.ent[0]]),
+        left_out: links.length - drawn.length,
+      },
+    };
+  }
+
+  const restatedWords = (n) => (n ? `, including ${fmtCount.format(n)} that a later amendment appears to restate` : "");
+
+  function summaryAsOf(e, cutOff, insiders, insiderOf, meta) {
+    if (asOf < meta.first_filed) {
+      return `The loaded insider filings start on ${meta.first_filed}, after ${asOf}, so this site can't say what insiders had reported by then.`;
+    }
+    const parts = [];
+    if (!e.links.length) parts.push(`No insider relationship had been reported by ${asOf} in the loaded filings.`);
+    if (insiders.length) parts.push(`${plural(insiders.length, "insider")} had reported on this company by ${asOf}.`);
+    if (insiderOf.length) parts.push(`Had reported as an insider at ${plural(insiderOf.length, "company", "companies")} by ${asOf}.`);
+    const restated = restatedWords(e.tx_restated);
+    if (!cutOff) parts.push(`${plural(e.tx.length, "transaction")} reported by then${restated}.`);
+    else if (e.tx.length) parts.push(`At least ${plural(e.tx.length, "transaction")} reported by then${restated}.`);
+    return parts.join(" ");
+  }
+
+  function asOfNotice(cik, meta) {
+    return el(
+      "p",
+      { class: "asof-notice", role: "status" },
+      el("strong", {}, `As of ${asOf}. `),
+      "Only filings made on or before that date count, whatever the trade or event dates. Names, tickers and the " +
+        "company or person label are the current ones. A row is marked as amended or replaced only if the latest " +
+        "amendment of it had been filed by then. ",
+      meta.first_filed
+        ? `The loaded insider filings run from ${meta.first_filed} to ${meta.last_filed}` +
+          `${meta.daily_days ? ", and days in between may be missing" : ""}. `
+        : null,
+      el("a", { href: href(cik, null) }, "Show the latest"),
+    );
+  }
+
+  function asOfForm(cik, meta) {
+    const planned = { first_filed: meta.form144?.first, last_filed: meta.form144?.last };
+    const days = [meta, meta.formd || {}, meta.events || {}, meta.financials || {}, planned];
+    const min = days.map((m) => m.first_filed).filter(Boolean).sort()[0];
+    const max = days.map((m) => m.last_filed).filter(Boolean).sort().at(-1);
+    const field = el("input", { type: "date", id: "asof", required: true, value: asOf, min, max });
+    const submit = (event) => {
+      event.preventDefault();
+      if (validDay(field.value)) location.hash = href(cik, field.value);
+    };
+    return el(
+      "form",
+      { class: "asof small", onsubmit: submit },
+      el("label", { for: "asof" }, "Show what had been filed by"),
+      field,
+      el("button", { type: "submit" }, "Show"),
+    );
+  }
+
+  function tradesNote(e, held) {
+    const oldest = held.map((t) => t.date).filter(Boolean).sort()[0];
+    const cutOff = e.tx_total > held.length;
+    if (!asOf) return cutOff ? `The latest ${fmtCount.format(held.length)} of ${plural(e.tx_total, "transaction")}.` : null;
+    if (!cutOff) return null;
+    return (
+      `This page holds only the latest ${fmtCount.format(held.length)} transactions` +
+      `${oldest ? `, with trade dates back to ${oldest}` : ""}. Older ones filed by ${asOf} are not listed.`
+    );
+  }
+
+  function eventsNote(e, held) {
+    const cutOff = e.events_total > held.length;
+    if (!asOf) return cutOff ? `The latest ${fmtCount.format(held.length)} of ${plural(e.events_total, "event filing")}.` : null;
+    return [
+      e.events.length ? null : `None of the event filings on this page had been made by ${asOf}.`,
+      cutOff
+        ? `This page holds only the latest ${fmtCount.format(held.length)} event filings, with dates back to ` +
+          `${held.at(-1).date}. Older ones filed by ${asOf} are not listed.`
+        : null,
+    ]
+      .filter(Boolean)
+      .join(" ");
+  }
+
+  function noTrades(cutOff, meta) {
+    if (!asOf) return "No transactions in the loaded filings. A Form 3 lists holdings only.";
+    if (asOf < meta.first_filed) return `The loaded insider filings start on ${meta.first_filed}, after ${asOf}.`;
+    if (cutOff) {
+      return `${asOf} is too far back for this page: every transaction it holds was filed later. There may be older ones in the filings on sec.gov.`;
+    }
+    return `No transactions in the loaded filings made by ${asOf}. A Form 3 lists holdings only.`;
   }
 
   // ---------- transactions ----------
@@ -179,8 +336,8 @@
     if (t.own === "I") tag("indirect", "Held indirectly, for example through a trust, family member or fund.");
     if (t.odd) {
       tag(
-        "unusual price",
-        "This price is far from what other insiders of this company reported, so it may be a typing error in the filing. Check the source filing.",
+        asOf ? "unusual price (current check)" : "unusual price",
+        `${asOf ? `Checked against all loaded filings, including any made after ${asOf}. ` : ""}This price is far from what other insiders of this company reported, so it may be a typing error in the filing. Check the source filing.`,
       );
     }
     return tags;
@@ -205,7 +362,24 @@
     source: ["Source", (t) => external(t.url, `Form ${t.form}`, `SEC filing ${t.acc}`), "src"],
   };
 
-  function tradeTable(trades, columns) {
+  // A company event (Form 8-K item) as a row of the same table. The wording states what was filed
+  // and when, and nothing about the transactions around it.
+  function eventRow(event, items, width) {
+    const what = event.items.map((item) =>
+      el("div", { title: items[item]?.title }, `${items[item]?.label || "Reported item"} (item ${item})`),
+    );
+    return el(
+      "tr",
+      { class: "event" },
+      el("td", {}, event.date),
+      el("td", { colspan: width - 3 }, what, el("span", { class: "muted small" }, `Company event, filed ${event.filed}`)),
+      el("td", {}, event.form.endsWith("/A") ? el("span", { class: "tag", title: "An amendment to an earlier 8-K." }, "amended") : null),
+      el("td", { class: "src" }, external(event.url, `Form ${event.form}`, `SEC filing ${event.acc}`)),
+    );
+  }
+
+  // Rows are transactions, plus company events when `items` says what their item numbers mean.
+  function tradeTable(trades, columns, items) {
     const cols = columns.map((key) => TRADE_COLUMNS[key]);
     return el(
       "div",
@@ -217,7 +391,11 @@
         el(
           "tbody",
           {},
-          trades.map((t) => el("tr", { class: t.by ? "restated" : null }, cols.map(([, render, cls]) => el("td", { class: cls }, render(t))))),
+          trades.map((t) =>
+            items && t.items
+              ? eventRow(t, items, cols.length)
+              : el("tr", { class: t.by ? "restated" : null }, cols.map(([, render, cls]) => el("td", { class: cls }, render(t)))),
+          ),
         ),
       ),
     );
@@ -241,8 +419,9 @@
     ];
   }
 
-  function noticeSection(e) {
-    if (!e.notices) return null;
+  // As in transactionSection, `held` is the file as it is and `e` what the page may show of it.
+  function noticeSection(e, held) {
+    if (!held.notices) return null;
     const asSeller = e.notices.some((n) => n.seller[0] === e.cik);
     const asIssuer = e.notices.some((n) => n.issuer[0] === e.cik);
     const cols = [
@@ -256,35 +435,42 @@
       ["Notes", noticeNotes],
       ["Source", (n) => external(n.url, `Form ${n.form}`, `SEC filing ${n.acc}`), "src"],
     ];
-    const partial = e.notices_total > e.notices.length;
+    const partial = held.notices_total > held.notices.length;
+    const cut = !partial
+      ? ""
+      : asOf
+        ? ` This page holds only the latest ${plural(held.notices.length, "notice")}. Older ones filed by ${asOf} are not listed.`
+        : ` The latest ${fmtCount.format(held.notices.length)} of ${plural(held.notices_total, "notice")}.`;
     return section(
       "Proposed sales",
       "Form 144 notices that a holder plans to sell. A notice is not a sale: the shares may never be sold, and the " +
         "filer doesn't have to say so. Shares, value and date are the filer's plan. Any sale an insider made is under Transactions, " +
         "and the two are not matched, so don't add them together." +
-        (partial ? ` The latest ${fmtCount.format(e.notices.length)} of ${fmtCount.format(e.notices_total)} notices.` : ""),
-      el(
-        "div",
-        { class: "table-wrap" },
-        el(
-          "table",
-          {},
-          el("thead", {}, el("tr", {}, cols.map(([title, , cls]) => el("th", { scope: "col", class: cls }, title)))),
-          el(
-            "tbody",
-            {},
-            e.notices.flatMap((n) =>
-              n.lines.map((line) =>
-                el(
-                  "tr",
-                  { class: n.by || n.repeats ? "restated" : null },
-                  cols.map(([, render, cls]) => el("td", { class: cls }, render(n, line))),
+        cut,
+      e.notices.length
+        ? el(
+            "div",
+            { class: "table-wrap" },
+            el(
+              "table",
+              {},
+              el("thead", {}, el("tr", {}, cols.map(([title, , cls]) => el("th", { scope: "col", class: cls }, title)))),
+              el(
+                "tbody",
+                {},
+                e.notices.flatMap((n) =>
+                  n.lines.map((line) =>
+                    el(
+                      "tr",
+                      { class: n.by || n.repeats ? "restated" : null },
+                      cols.map(([, render, cls]) => el("td", { class: cls }, render(n, line))),
+                    ),
+                  ),
                 ),
               ),
             ),
-          ),
-        ),
-      ),
+          )
+        : el("p", { class: "muted" }, `None of the notices on this page had been filed by ${asOf}.`),
     );
   }
 
@@ -390,10 +576,7 @@
       const roles = [...new Set(insiderOf.flatMap((l) => l.roles))].map((r) => r.toLowerCase());
       parts.push(`Reported as ${listWords(roles) || "an insider"} at ${plural(insiderOf.length, "company", "companies")}.`);
     }
-    const restated = e.tx_restated
-      ? `, including ${fmtCount.format(e.tx_restated)} that a later amendment appears to restate`
-      : "";
-    parts.push(`${plural(e.tx_total, "transaction row")} reported${restated}.`);
+    parts.push(`${plural(e.tx_total, "transaction row")} reported${restatedWords(e.tx_restated)}.`);
     return parts.join(" ");
   }
 
@@ -414,11 +597,11 @@
               "tr",
               {},
               el("td", {}, entityLink(l.ent)),
-              el("td", {}, l.roles.join(", ") || "—"),
+              el("td", {}, l.roles.join(", ") || "—", l.later ? [" ", currentTag()] : null),
               el("td", {}, l.title || ""),
               el("td", {}, l.first),
-              el("td", {}, l.last),
-              el("td", { class: "num" }, fmtCount.format(l.filings)),
+              el("td", {}, l.later ? "—" : l.last),
+              el("td", { class: "num" }, l.later ? "—" : fmtCount.format(l.filings)),
             ),
           ),
         ),
@@ -426,9 +609,45 @@
     );
   }
 
+  // `held` is the entity file as it is; `e` is what the page may show of it (see entityAsOf).
+  function transactionSection(e, held, cols, meta) {
+    const cutOff = held.tx_total > held.tx.length;
+    if (!held.events) {
+      return section(
+        "Transactions",
+        tradesNote(e, held.tx),
+        e.tx.length ? tradeTable(e.tx, cols) : el("p", { class: "muted" }, noTrades(cutOff, meta)),
+      );
+    }
+    // Newest first. The sort keeps the exported order within a day, so transactions stay as they were.
+    const rows = [...e.tx, ...e.events].sort((a, b) => (b.date || "").localeCompare(a.date || ""));
+    const notes = [
+      "Insider transactions by trade date, and events the company reported on Form 8-K by event date. They are " +
+        "listed together by date only: being close in time doesn't mean that one led to the other. Events can go " +
+        "back further than the insider filings loaded here.",
+      tradesNote(e, held.tx),
+      e.tx.length ? null : noTrades(cutOff, meta),
+      eventsNote(e, held.events),
+    ];
+    return section(
+      "Transactions and company events",
+      notes.filter(Boolean).join(" "),
+      rows.length ? tradeTable(rows, cols, meta.events.items) : null,
+    );
+  }
+
   async function renderEntity(cik) {
-    const e = await getJSON(`data/e/${cik}.json`);
-    document.title = `${e.display} · EDGAR Graph`;
+    const { hash } = location;
+    const [held, meta] = await Promise.all([getJSON(`data/e/${cik}.json`), getJSON("data/meta.json")]);
+    if (location.hash !== hash) return; // the reader moved on, perhaps to another date
+    const e = asOf ? entityAsOf(held) : held;
+    const cutOff = held.tx_total > held.tx.length;
+    const mixed = e.links.some((l) => l.later)
+      ? ` Where a role is marked “current”, filings after ${asOf} also mention it: the role and title are the latest ` +
+        "ones, and this page doesn't hold the latest date and filing count as they stood."
+      : "";
+    document.title = `${e.display}${asOf ? ` as of ${asOf}` : ""} · EDGAR Graph`;
+    setFeedLink(e.feed, `${e.display}: insider filings`);
     const insiders = e.links.filter((l) => l.dir === "insider");
     const insiderOf = e.links.filter((l) => l.dir === "insider_of");
     const cols = [
@@ -450,32 +669,232 @@
         el("p", { class: `kind kind-${e.kind}` }, KIND[e.kind] || e.kind),
         el("h1", {}, e.display, e.ticker ? el("span", { class: "tick big" }, e.ticker) : null),
         e.name !== e.display ? el("p", { class: "muted" }, `Name as filed: ${e.name}`) : null,
-        el("p", { class: "summary" }, summary(e, insiders, insiderOf)),
-        el("p", { class: "muted small" }, `SEC CIK ${e.cik} · `, external(e.edgar, "All of its filings on sec.gov")),
+        el(
+          "p",
+          { class: "summary" },
+          asOf ? summaryAsOf(e, cutOff, insiders, insiderOf, meta) : summary(e, insiders, insiderOf),
+        ),
+        el(
+          "p",
+          { class: "muted small" },
+          `SEC CIK ${e.cik} · `,
+          external(e.edgar, "All of its filings on sec.gov"),
+          e.feed ? [" · ", el("a", { href: e.feed }, "RSS feed of new insider filings")] : null,
+        ),
+        asOf ? asOfNotice(cik, meta) : null,
+        asOfForm(cik, meta),
       ),
+      companyDetails(e.profile),
+      annualFigures(e.financials),
+      outsideFacts(e.outside),
       connections(e),
       insiders.length
         ? section(
             "Insiders",
-            "Directors, officers, 10% owners and other insiders who filed Forms 3, 4 or 5 about this company.",
+            "Directors, officers, 10% owners and other insiders who filed Forms 3, 4 or 5 about this company." + mixed,
             linkTable(insiders),
           )
         : null,
       insiderOf.length
         ? section(
             "Insider of",
-            "Companies this filer reported on as a director, officer, 10% owner or other insider.",
+            "Companies this filer reported on as a director, officer, 10% owner or other insider." + mixed,
             linkTable(insiderOf),
           )
         : null,
-      section(
-        "Transactions",
-        e.tx_total > e.tx.length ? `The latest ${fmtCount.format(e.tx.length)} of ${fmtCount.format(e.tx_total)}.` : null,
-        e.tx.length
-          ? tradeTable(e.tx, cols)
-          : el("p", { class: "muted" }, "No transactions in the loaded filings. A Form 3 lists holdings only."),
+      offeringSection(e),
+      transactionSection(e, held, cols, meta),
+      noticeSection(e, held),
+    );
+  }
+
+  function renderBadDay(cik) {
+    document.title = "EDGAR Graph";
+    setView(
+      el(
+        "section",
+        { class: "block" },
+        el("h1", {}, "That isn't a date this page can use"),
+        el("p", {}, "Write the date in the address as year-month-day, for example asof=2026-08-15."),
+        el("p", {}, el("a", { href: href(cik) }, "Show the latest instead")),
       ),
-      noticeSection(e),
+    );
+  }
+
+  // ---------- facts in a two-column table ----------
+
+  function factRow(label, ...value) {
+    return el("tr", {}, el("th", { scope: "row" }, label), el("td", {}, value));
+  }
+
+  function factTable(...rows) {
+    return el("div", { class: "table-wrap facts" }, el("table", {}, el("tbody", {}, rows)));
+  }
+
+  // ---------- company details (from the SEC's submissions file) ----------
+
+  function companyDetails(profile) {
+    if (!profile) return null;
+    const { sic, industry, listings, former } = profile;
+    const listed = listings.map(([ticker, exchange]) => (exchange ? `${ticker} (${exchange})` : ticker));
+    const rows = [
+      industry || sic ? factRow("Industry", industry || "Not described", sic ? ` (SIC code ${sic})` : null) : null,
+      listed.length ? factRow("Listed as", listed.join(", ")) : null,
+      former.length
+        ? factRow(
+            former.length > 1 ? "Former names" : "Former name",
+            former.map(([name, first, last]) =>
+              el("div", {}, name, el("span", { class: "muted small" }, ` ${first || "?"} to ${last || "?"}`)),
+            ),
+          )
+        : null,
+    ].filter(Boolean);
+    if (!rows.length) return null;
+    return section(
+      ["Company details ", currentTag()],
+      (asOf ? `This is the SEC's latest record, not the one of ${asOf}. ` : "") +
+        "From the SEC's own record of the company, not from insider filings. Dates are the ones the SEC gives for each name.",
+      factTable(rows),
+    );
+  }
+
+  // ---------- annual figures (from the SEC's company facts file) ----------
+
+  function annualFigures(rows) {
+    if (!rows) return null;
+    const amount = (value, unit) => `${fmtShares.format(value)} ${unit}`;
+    const source = (f) => external(f.url, `Form ${f.form}`, `SEC filing ${f.acc}`);
+    const head = [["Figure"], ["Period"], ["Amount", "num"], ["Source"], ["Notes"]];
+    return section(
+      "Annual figures",
+      "From the company's annual reports, as filed. Each number comes from the latest report that gives it. " +
+        "Companies label these figures differently, so the label each one used is shown under its name." +
+        (asOf
+          ? " This page holds only recent years, and only the latest report for each figure. A figure given again in a " +
+            `report filed after ${asOf} is left out, though an earlier report may have made it public by then.`
+          : ""),
+      !rows.length
+        ? el("p", { class: "muted" }, `None of the figures on this page comes from a report filed by ${asOf}.`)
+        : el(
+            "div",
+            { class: "table-wrap" },
+            el(
+              "table",
+              {},
+              el("thead", {}, el("tr", {}, head.map(([title, cls]) => el("th", { scope: "col", class: cls }, title)))),
+              el(
+                "tbody",
+                {},
+                rows.map((f) =>
+                  el(
+                    "tr",
+                    {},
+                    el("td", {}, f.label, el("div", { class: "muted small" }, f.tag)),
+                    el("td", {}, f.start ? `${f.start} to ${f.end}` : f.end),
+                    el("td", { class: "num" }, amount(f.value, f.unit)),
+                    el("td", {}, `${f.filed} · `, source(f)),
+                    el(
+                      "td",
+                      {},
+                      f.earlier
+                        ? [`An earlier filing gave ${amount(f.earlier.value, f.unit)} (${f.earlier.filed} · `, source(f.earlier), ")"]
+                        : "",
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+    );
+  }
+
+  // ---------- Wikidata and GLEIF ----------
+
+  function outsideFacts(facts) {
+    if (!facts) return null;
+    const { item, lei, parents } = facts;
+    const link = ([id, url]) => external(url, id);
+    const from = (source) => el("span", { class: "muted small" }, ` from ${source}`);
+    return section(
+      ["From outside the SEC ", currentTag()],
+      (asOf ? `These are the latest facts loaded, not the ones of ${asOf}. ` : "") +
+        "Matched by SEC CIK only, never by name. These facts are not part of any SEC filing and may be out of date.",
+      factTable(
+        factRow("Wikidata item", link(item)),
+        lei ? factRow("Legal entity ID (LEI)", link(lei), from("Wikidata")) : null,
+        parents.map((p) =>
+          factRow(
+            p.relation === "direct" ? "Direct parent" : "Ultimate parent",
+            p.ent ? [entityLink(p.ent), ", LEI "] : "LEI ",
+            link(p.lei),
+            from("GLEIF"),
+          ),
+        ),
+      ),
+    );
+  }
+
+  // ---------- private offerings (Form D) ----------
+
+  function offeringSection(e) {
+    if (!e.offerings) return null;
+    const total = e.offerings_total;
+    const notices = (o) => [{ acc: o.acc, form: o.form, filed: o.filed, url: o.url }, ...o.earlier];
+    const known = filedBy(e.offerings, (o) => notices(o).at(-1).filed); // the first notice comes last
+    const source = (n) => external(n.url, `Form ${n.form}`, `SEC filing ${n.acc}`);
+    const person = ([name, roles, note]) =>
+      el("li", {}, name, el("span", { class: "muted" }, ` — ${[...roles, note].filter(Boolean).join(", ") || "role not given"}`));
+    const card = (o) => {
+      if (asOf && o.filed > asOf) {
+        // Only the latest notice's facts are in the file, and that one came later.
+        const [then, ...before] = filedBy(notices(o));
+        return factTable(
+          factRow("Latest notice", `${then.filed} · `, source(then)),
+          factRow("Amounts and people", `See the notice. This page has only those of a notice filed after ${asOf}.`),
+          before.length
+            ? factRow("Earlier notices", joined(before.map((n) => el("span", {}, `${n.filed} · `, source(n)))))
+            : null,
+        );
+      }
+      const goal = o.indefinite ? "Indefinite" : o.amount == null ? "Not given" : fmtMoney.format(o.amount);
+      const people = el("ul", { class: "people" }, o.people.map(person));
+      return factTable(
+        factRow("Latest notice", `${o.filed} · `, source(o)),
+        factRow("Amount offered", goal),
+        factRow("Sold so far", o.sold == null ? "Not given" : fmtMoney.format(o.sold)),
+        factRow("First sale", o.first_sale || (o.yet ? "Yet to occur" : "Not given")),
+        o.investors != null ? factRow("Investors so far", fmtCount.format(o.investors)) : null,
+        o.minimum ? factRow("Minimum investment", fmtMoney.format(o.minimum)) : null,
+        o.industry ? factRow("Industry or fund type", o.industry) : null,
+        o.securities.length ? factRow("Securities", o.securities.join(", ")) : null,
+        o.exemptions.length ? factRow("Exemption claimed", o.exemptions.join(", ")) : null,
+        o.with.length ? factRow("Issued with", joined(o.with.map(entityLink))) : null,
+        o.people.length
+          ? factRow(
+              "Related persons",
+              o.people.length > 8
+                ? el("details", {}, el("summary", {}, plural(o.people.length, "name")), people)
+                : people,
+            )
+          : null,
+        o.earlier.length
+          ? factRow("Earlier notices", joined(o.earlier.map((n) => el("span", {}, `${n.filed} · `, source(n)))))
+          : null,
+      );
+    };
+    return section(
+      "Private offerings",
+      `Fundraises reported on Form D, from the latest loaded notice of each${asOf ? ` by ${asOf}` : ""}. Related persons are the executives, ` +
+        "directors and promoters the notice names. The SEC's data gives no ID for them, so they are shown as text " +
+        "and are not matched to anyone else on this site." +
+        (total > e.offerings.length
+          ? asOf
+            ? ` This page holds only the ${fmtCount.format(e.offerings.length)} with the latest notices, so others filed by ${asOf} may be missing.`
+            : ` Showing the latest ${fmtCount.format(e.offerings.length)} of ${fmtCount.format(total)}.`
+          : ""),
+      known.length
+        ? known.map(card)
+        : el("p", { class: "muted" }, `None of the notices on this page had been filed by ${asOf}.`),
     );
   }
 
@@ -611,8 +1030,52 @@
     );
     return section(
       "Connections",
-      "Each line is an insider relationship reported in the loaded filings. Click a shape to go to that company or person.",
+      (asOf
+        ? `Each line is an insider relationship reported by ${asOf}. Only direct ones are drawn, because this page has no dates for the next step out. `
+        : "Each line is an insider relationship reported in the loaded filings. ") +
+        "Click a shape to go to that company or person.",
       el("figure", { class: "map-wrap" }, svg, legend),
+    );
+  }
+
+  // ---------- downloads ----------
+
+  // Null when `edgar-graph downloads` hasn't been run for this site.
+  async function downloadsSection() {
+    const d = await getJSON("downloads/index.json").catch(() => null);
+    if (!d) return null;
+    const size = (bytes) => (bytes < 1e6 ? `${Math.ceil(bytes / 1e3)} KB` : `${(bytes / 1e6).toFixed(1)} MB`);
+    const file = ({ name, bytes }, text) =>
+      el("a", { href: `downloads/${encodeURIComponent(name)}`, download: true }, `${text} (${size(bytes)})`);
+    const period = (p) => `filed ${p.first_filed} to ${p.last_filed}`;
+    return el(
+      "section",
+      { id: "downloads" },
+      el("h2", {}, "Download the data"),
+      el(
+        "p",
+        {},
+        `Built ${d.generated.slice(0, 10)}. Insider filings: ${coverage(d)}; ${period(d)}. ` +
+          `${d.form144 ? `Form 144 notices: from ${plural(d.form144.days, "filing day")}. ` : ""}` +
+          `${d.form_d ? `Form D notices: ${d.form_d.quarters.join(", ")}, ${period(d.form_d)}. ` : ""}${d.license}`,
+      ),
+      el(
+        "ul",
+        {},
+        el("li", {}, file(d.database, "SQLite, all tables")),
+        el("li", {}, file(d.readme, "README, every column described")),
+      ),
+      d.tables.map((t) =>
+        el(
+          "details",
+          {},
+          el("summary", {}, el("b", {}, t.name), ` · ${plural(t.rows, "row")} · `, file(t.csv, "CSV")),
+          el("p", {}, t.about),
+          el("ul", {}, Object.entries(t.columns).map(([name, text]) => el("li", {}, el("b", {}, name), `: ${text}`))),
+        ),
+      ),
+      el("p", {}, "Known limits of these files:"),
+      el("ul", {}, d.limits.map((limit) => el("li", {}, limit))),
     );
   }
 
@@ -620,8 +1083,16 @@
 
   async function renderAbout() {
     const meta = await getJSON("data/meta.json");
+    const downloads = await downloadsSection();
     document.title = "About · EDGAR Graph";
     const li = (...parts) => el("li", {}, ...parts);
+    const added = [
+      meta.formd?.quarters && "the private fundraises that companies and funds report on Form D",
+      meta.form144?.notices && "notices of proposed sales by large holders and insiders (Form 144)",
+      meta.events?.items && "certain events that companies report on Form 8-K",
+      meta.financials?.figures && "a few figures from companies' annual reports",
+      meta.outside?.wikidata && "links to Wikidata and legal entity IDs, from outside the SEC",
+    ].filter(Boolean);
     setView(
       el(
         "article",
@@ -633,7 +1104,8 @@
           "Directors, officers and anyone owning more than 10% of a US public company are its insiders. They must " +
             "tell the SEC when they buy, sell, receive or give away the company's stock, on Forms 3, 4 and 5, which " +
             "the SEC publishes on EDGAR. This site links those filings into one graph: companies, the people and funds " +
-            "who report as their insiders, and what each of them reported.",
+            "who report as their insiders, and what each of them reported." +
+            (added.length ? ` It adds ${listWords(added)}.` : ""),
         ),
         el("h2", {}, "Where the data comes from"),
         el(
@@ -647,7 +1119,7 @@
           `, which hold each quarter's Forms 3, 4 and 5, and the EDGAR daily index for newer filings. ` +
             `Loaded here: ${coverage(meta)} (filed ${meta.first_filed} to ${meta.last_filed}). Each transaction links to its filing on sec.gov.`,
         ),
-        meta.form144.notices
+        meta.form144?.notices
           ? el(
               "p",
               {},
@@ -658,6 +1130,73 @@
                 "transactions, never matched to them, and don't make anyone an insider or connect companies here.",
             )
           : null,
+        meta.formd?.quarters
+          ? el(
+              "p",
+              {},
+              "Private offerings come from the SEC's ",
+              external("https://www.sec.gov/data-research/sec-markets-data/form-d-data-sets", "Form D data sets"),
+              `. Loaded here: ${meta.formd.quarters.join(", ")} (${plural(meta.formd.notices, "notice")}). An amended ` +
+                "notice is shown in place of the ones it amends, which stay linked under it.",
+            )
+          : null,
+        el(
+          "p",
+          {},
+          "A company's industry, listed tickers and former names, where shown, come from the SEC's nightly bulk file of ",
+          external("https://www.sec.gov/search-filings/edgar-application-programming-interfaces", "company submissions"),
+          ". The industry is the Standard Industrial Classification (SIC) code the SEC lists for the company.",
+        ),
+        meta.events?.items
+          ? [
+              el(
+                "p",
+                {},
+                `Company events come from the same bulk file (${plural(meta.events.filings, "filing")}, filed ` +
+                  `${meta.events.first_filed} to ${meta.events.last_filed}). A company reports certain events on ` +
+                  "Form 8-K under numbered items. Only the item numbers are read, not the text, so an event here " +
+                  "doesn't say who or what was involved. These items are shown:",
+              ),
+              el(
+                "ul",
+                {},
+                Object.entries(meta.events.items)
+                  .sort(([a], [b]) => a.localeCompare(b))
+                  .map(([item, { label, title }]) => li(el("b", {}, item), ` ${label}. The form's title: “${title}”.`)),
+              ),
+            ]
+          : null,
+        meta.financials?.figures
+          ? el(
+              "p",
+              {},
+              "Annual revenue, net income and shares outstanding come from the SEC's nightly bulk file of the XBRL data " +
+                "in annual reports. Quarterly reports are not used. Share counts are for the date shown and are not " +
+                "adjusted for later stock splits. Two companies' revenue may not be measured the same way, and a figure " +
+                "is left out when a company reports no total for it.",
+            )
+          : null,
+        meta.outside?.wikidata
+          ? el(
+              "p",
+              {},
+              "Some facts come from outside the SEC and are labeled so. Wikidata item IDs and legal entity IDs (LEIs) come from ",
+              external("https://www.wikidata.org/", "Wikidata"),
+              `, loaded ${meta.outside.wikidata}, for entries that give the same SEC CIK. An LEI is shown only when Wikidata ` +
+                "cites a source for it. For people, only the item ID is shown.",
+              meta.outside.gleif
+                ? [
+                    " Parent companies come from the relationship records of the Global Legal Entity Identifier Foundation (",
+                    external("https://www.gleif.org/", "GLEIF"),
+                    `), loaded ${meta.outside.gleif}. A parent is one that includes the company in its consolidated accounts.`,
+                  ]
+                : null,
+              " The data is published under ",
+              external("https://creativecommons.org/publicdomain/zero/1.0/", "CC0"),
+              ". Its publishers don't endorse this site.",
+            )
+          : null,
+        downloads,
         el("h2", {}, "Reading the tables"),
         el(
           "ul",
@@ -669,6 +1208,10 @@
           li("Since April 2023, filers tick a box when a trade was made under a pre-arranged Rule 10b5-1 trading plan. Those trades are marked “10b5-1 plan”."),
           li("“Indirect” means the shares are held through a trust, family member, fund or similar arrangement."),
           li("Value is shares times the reported price. Filers often report a weighted average across several trades."),
+          li(
+            "Each company, person and fund page can show what had been filed by a date you pick. It goes by filing " +
+              "date, so a trade, a proposed sale, a company event, an annual figure or an amendment appears only once it was public. The home page always shows the latest.",
+          ),
           li("A line on a connections map means the filer reported as an insider of that company in at least one loaded filing."),
         ),
         el("h2", {}, "Transaction codes"),
@@ -704,25 +1247,82 @@
               "other filers at the same company reported. Trades far outside that range are marked “unusual price” " +
               "everywhere else on the site. Trades at one company with the same date, shares and price are listed once, with every filer, since they are usually one block reported several times.",
           ),
-          li("Only the loaded quarters and days are covered, and there can be gaps between them. A filing that couldn't be read is left out. Someone missing here may still have filed with the SEC."),
-          li("Filings include street addresses. This site never stores or shows them."),
+          meta.formd?.quarters
+            ? li("Form D notices name people without an SEC ID, so those names are plain text on the offering and are not linked to anyone's page.")
+            : null,
+          meta.events?.items
+            ? li("Company events and transactions are listed together by date only. This site doesn't know of, or suggest, any connection between an event and a trade near it.")
+            : null,
+          li("Insider filings cover only the loaded quarters and days, and there can be gaps between them. A filing that couldn't be read is left out. Someone missing here may still have filed with the SEC."),
+          li("The SEC's files include street addresses, and some include phone numbers. This site never stores or shows them."),
           li("Nothing here is investment advice."),
         ),
+        correctionsHelp(),
       ),
     );
   }
 
+  // ---------- corrections ----------
+
+  const REPO = "https://github.com/grffn9/edgar-graph";
+
+  // Prefill the page address only on a published (https) site, and only from the site's own
+  // routes, so nothing else in the address bar ends up in a public report.
+  function reportUrl({ protocol, origin, pathname, hash }) {
+    const form = `${REPO}/issues/new?template=data-error.yml`;
+    if (protocol !== "https:") return form;
+    const page = /^#\/(about|e\/\d+(\?asof=\d{4}-\d\d-\d\d)?)$/.test(hash) ? hash : "#/";
+    return `${form}&page=${encodeURIComponent(origin + pathname + page)}`;
+  }
+
+  function correctionsHelp() {
+    return [
+      el("h2", {}, "Errors and corrections"),
+      el(
+        "p",
+        {},
+        "Use “Report an error” at the bottom of any page. Reports are public and need a GitHub account, so leave out " +
+          "private details such as home addresses, phone numbers and email addresses.",
+      ),
+      el(
+        "ul",
+        {},
+        el(
+          "li",
+          {},
+          "Can be fixed here: values read wrongly from a filing, filings or trades that are missing, repeated or " +
+            "matched to the wrong page, and names generated wrongly.",
+        ),
+        el(
+          "li",
+          {},
+          "Needs an amended SEC filing: anything the filing itself says. Only the person or company that filed it can " +
+            "correct it, by filing an amendment with the SEC.",
+        ),
+      ),
+      el("p", {}, "Fixes to published data are listed in the ", external(`${REPO}/blob/main/CORRECTIONS.md`, "corrections log"), "."),
+    ];
+  }
+
   // ---------- search ----------
+
+  const words = (text) => text.toLowerCase().split(/[^\p{L}\p{N}.&'-]+/u).filter(Boolean);
+  const matches = (terms, list) => terms.every((t) => list.some((w) => w.startsWith(t)));
 
   async function loadIndex() {
     if (!index) {
-      const rows = await getJSON("data/search.json");
+      const [rows, renamed] = await Promise.all([
+        getJSON("data/search.json"),
+        getJSON("data/former.json").catch(() => []), // without it, current names still work
+      ]);
+      const former = new Map(renamed.map(([cik, ...names]) => [cik, names.map((name) => ({ name, words: words(name) }))]));
       index = rows.map(([cik, display, kind, ticker]) => ({
         cik,
         display,
         kind,
         ticker,
-        words: `${display} ${ticker || ""}`.toLowerCase().split(/[^\p{L}\p{N}.&'-]+/u).filter(Boolean),
+        words: words(`${display} ${ticker || ""}`),
+        former: former.get(cik) || [],
       }));
     }
     return index;
@@ -743,7 +1343,14 @@
     const rest = [];
     for (const x of list) {
       if (rest.length >= 12) break;
-      if (!exact.includes(x) && terms.every((t) => x.words.some((w) => w.startsWith(t)))) rest.push(x);
+      if (!exact.includes(x) && matches(terms, x.words)) rest.push(x);
+    }
+    // Companies that match only by a former name come after those that match by a current one.
+    for (const x of list) {
+      if (rest.length >= 12) break;
+      if (exact.includes(x) || rest.includes(x)) continue;
+      const was = x.former.find((f) => matches(terms, f.words));
+      if (was) rest.push({ ...x, was: was.name });
     }
     shown = [...exact, ...rest].slice(0, 12);
     active = shown.length ? 0 : -1;
@@ -766,6 +1373,7 @@
             },
             el("span", { class: "r-name" }, x.display),
             x.ticker ? el("span", { class: "tick" }, x.ticker) : null,
+            x.was ? el("span", { class: "r-was" }, `formerly ${x.was}`) : null,
             el("span", { class: "r-kind" }, KIND[x.kind] || x.kind),
           ),
         )
@@ -810,9 +1418,14 @@
 
   async function route() {
     const hash = location.hash || "#/";
-    const match = hash.match(/^#\/e\/(\d+)$/);
+    const match = hash.match(/^#\/e\/(\d+)(?:\?(.*))?$/);
+    const day = match ? new URLSearchParams(match[2] || "").get("asof") : null;
+    asOf = day != null && validDay(day) ? day : null;
+    setFeedLink(null);
+    document.getElementById("report-link").href = reportUrl(location);
     try {
-      if (match) await renderEntity(Number(match[1]));
+      if (day != null && !asOf) renderBadDay(Number(match[1]));
+      else if (match) await renderEntity(Number(match[1]));
       else if (hash === "#/about") await renderAbout();
       else await renderHome();
     } catch (err) {

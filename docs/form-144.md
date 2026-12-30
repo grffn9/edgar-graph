@@ -39,6 +39,8 @@ Never read or stored: addresses, phone numbers, emails, contacts, signatures, br
 
 The names in a notice are typed by the filer, and the account can be a trust filed under its trustee's CIK. They only name entities the graph doesn't have yet. The first Form 3, 4 or 5 to name that entity replaces them.
 
+A page or `show` for a past date leaves out notices filed later. The open-data downloads hold `form144_notice` and `form144_line` without the account name and the class of stock, which are free text.
+
 ## Days
 
 The quarterly insider data sets have no Form 144, so loading one keeps the notices already there, and `form144_day` records separately which days have them. `update` continues from the last of those days if that was at most 120 days ago. For days already loaded without notices, it fetches only the notices. To fill an older gap, pass `--since`, which also works for quarters already loaded.

@@ -109,10 +109,118 @@ CREATE TABLE IF NOT EXISTS amended (  -- rebuilt together with link
     accession    TEXT PRIMARY KEY,
     by_accession TEXT NOT NULL           -- the filing's latest amendment
 );
+CREATE TABLE IF NOT EXISTS company_detail (  -- this and the next two: see companies.py
+    cik      INTEGER PRIMARY KEY,
+    sic      TEXT,  -- Standard Industrial Classification code
+    industry TEXT   -- the SEC's description of that code
+);
+CREATE TABLE IF NOT EXISTS company_listing (
+    cik      INTEGER NOT NULL,
+    ticker   TEXT NOT NULL,
+    exchange TEXT,
+    UNIQUE (cik, ticker)
+);
+CREATE TABLE IF NOT EXISTS former_name (
+    cik   INTEGER NOT NULL,
+    name  TEXT NOT NULL,
+    first TEXT,  -- dates as the SEC gives them
+    last  TEXT
+);
+CREATE INDEX IF NOT EXISTS former_name_cik ON former_name (cik);
+CREATE TABLE IF NOT EXISTS company_event (  -- see events.py; nothing here feeds `link`
+    accession  TEXT NOT NULL,
+    cik        INTEGER NOT NULL,
+    item       TEXT NOT NULL,  -- Form 8-K item number
+    form       TEXT NOT NULL,  -- 8-K, 8-K/A or a variant such as 8-K12B
+    filed      TEXT NOT NULL,
+    event_date TEXT,           -- of the earliest event reported
+    PRIMARY KEY (accession, cik, item)
+);
+CREATE INDEX IF NOT EXISTS company_event_cik ON company_event (cik);
+CREATE TABLE IF NOT EXISTS financial (  -- annual figures: see financials.py
+    cik               INTEGER NOT NULL,
+    figure            TEXT NOT NULL,     -- a key in financials.FIGURES
+    unit              TEXT NOT NULL,     -- a currency code, or 'shares'
+    period_start      TEXT,              -- NULL for a count on one date
+    period_end        TEXT NOT NULL,
+    value             NUMERIC NOT NULL,  -- from the latest filing that gives it
+    tag               TEXT NOT NULL,     -- the XBRL tag it was filed under
+    accession         TEXT NOT NULL,
+    form              TEXT NOT NULL,
+    filed             TEXT NOT NULL,
+    earlier_value     NUMERIC,           -- the last different value from before, if any
+    earlier_accession TEXT,
+    earlier_form      TEXT,
+    earlier_filed     TEXT,
+    PRIMARY KEY (cik, figure, unit, period_end)
+);
 CREATE INDEX IF NOT EXISTS filing_issuer ON filing (issuer_cik);
 CREATE INDEX IF NOT EXISTS filing_quarter ON filing (quarter);
 CREATE INDEX IF NOT EXISTS role_owner ON role (owner_cik);
 CREATE INDEX IF NOT EXISTS link_issuer ON link (issuer_cik);
+
+-- Form D (formd.py). Kept apart from the insider tables: nothing here feeds `link`.
+CREATE TABLE IF NOT EXISTS formd_filing (
+    accession    TEXT PRIMARY KEY,
+    form         TEXT NOT NULL,     -- D or D/A
+    filed        TEXT NOT NULL,
+    previous     TEXT,              -- the notice an amendment says it amends
+    offering     TEXT,              -- first loaded notice of the same fundraise
+    issuer_cik   INTEGER NOT NULL REFERENCES entity (cik),  -- the primary issuer
+    industry     TEXT,
+    fund_type    TEXT,
+    securities   TEXT,
+    exemptions   TEXT,              -- codes as filed
+    first_sale   TEXT,
+    yet_to_occur INTEGER NOT NULL,
+    amount       REAL,              -- NULL when indefinite or not given
+    indefinite   INTEGER NOT NULL,
+    sold         REAL,
+    minimum      REAL,
+    investors    INTEGER,
+    quarter      TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS formd_issuer (
+    accession TEXT NOT NULL REFERENCES formd_filing (accession),
+    cik       INTEGER NOT NULL REFERENCES entity (cik),
+    PRIMARY KEY (accession, cik)
+);
+CREATE TABLE IF NOT EXISTS formd_person (  -- text only: the data set gives no CIK
+    accession TEXT NOT NULL REFERENCES formd_filing (accession),
+    seq       INTEGER NOT NULL,
+    name      TEXT NOT NULL,
+    roles     TEXT NOT NULL,
+    note      TEXT,
+    PRIMARY KEY (accession, seq)
+);
+CREATE TABLE IF NOT EXISTS formd_load (
+    quarter   TEXT PRIMARY KEY,
+    source    TEXT NOT NULL,
+    loaded_at TEXT NOT NULL,
+    notices   INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS formd_filing_offering ON formd_filing (offering);
+CREATE INDEX IF NOT EXISTS formd_filing_quarter ON formd_filing (quarter);
+CREATE INDEX IF NOT EXISTS formd_issuer_cik ON formd_issuer (cik);
+
+-- From outside the SEC (outside.py). Nothing here adds an entity or feeds `link`.
+CREATE TABLE IF NOT EXISTS wikidata_item (
+    cik  INTEGER PRIMARY KEY,
+    item TEXT NOT NULL,  -- Wikidata's ID, such as Q312
+    lei  TEXT            -- legal entity ID, as Wikidata gives it; never for a person
+);
+CREATE TABLE IF NOT EXISTS gleif_parent (
+    cik        INTEGER NOT NULL,
+    lei        TEXT NOT NULL,  -- the company's own, which the parent was looked up with
+    relation   TEXT NOT NULL CHECK (relation IN ('direct', 'ultimate')),
+    parent_lei TEXT NOT NULL,
+    PRIMARY KEY (cik, relation)
+);
+CREATE TABLE IF NOT EXISTS outside_load (
+    source    TEXT PRIMARY KEY,  -- wikidata or gleif
+    loaded_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS wikidata_item_lei ON wikidata_item (lei);
 
 -- Form 144 notices of proposed sales (form144.py). Kept apart: nothing here feeds `link` or `txn`.
 CREATE TABLE IF NOT EXISTS form144_notice (
@@ -177,6 +285,24 @@ LOG_LOAD = """
 INSERT OR REPLACE INTO load_log (quarter, source, loaded_at, filings, owners, transactions)
 VALUES (?, ?, ?, ?, ?, ?)
 """
+# Every table whose rows bring entities into the graph. Add any new one here.
+_ORPHANS = """
+DELETE FROM entity WHERE cik NOT IN (SELECT issuer_cik FROM filing)
+    AND cik NOT IN (SELECT owner_cik FROM role)
+    AND cik NOT IN (SELECT cik FROM formd_issuer)
+    AND cik NOT IN (SELECT issuer_cik FROM form144_notice)
+    AND cik NOT IN (SELECT seller_cik FROM form144_notice)
+"""
+# These only describe entities that are already there, so their rows go when the entity does.
+_DETAIL_TABLES = (
+    "company_detail",
+    "company_listing",
+    "former_name",
+    "company_event",
+    "financial",
+    "wikidata_item",
+    "gleif_parent",
+)
 _REBUILD_LINKS = """
 INSERT INTO link (owner_cik, issuer_cik, director, officer, ten_pct, other, title,
                   first_filed, last_filed, filings)
@@ -208,14 +334,17 @@ SELECT {_ENTITY}, l.director, l.officer, l.ten_pct, l.other, l.title,
 _TRADE = """
 t.accession, t.derivative, t.security, t.date, t.code, t.shares, t.price, t.acq_disp,
 t.shares_after, t.ownership, f.form, f.filed, f.plan_10b5_1,
-s.by_accession AS superseded_by, m.by_accession AS filing_amended_by,
+s.by_accession AS superseded_by, sf.filed AS superseded_on,
+m.by_accession AS filing_amended_by, mf.filed AS filing_amended_on,
 i.cik AS i_cik, i.name AS i_name, i.display AS i_display, i.kind AS i_kind, i.ticker AS i_ticker
 """
 _TRADE_FROM = """
 txn t JOIN filing f ON f.accession = t.accession JOIN entity i ON i.cik = f.issuer_cik
 LEFT JOIN superseded s
   ON s.accession = t.accession AND s.derivative = t.derivative AND s.seq = t.seq
+LEFT JOIN filing sf ON sf.accession = s.by_accession
 LEFT JOIN amended m ON m.accession = t.accession
+LEFT JOIN filing mf ON mf.accession = m.by_accession
 """
 _TRADES_OF = """
 t.accession IN (SELECT accession FROM filing WHERE issuer_cik = :cik
@@ -279,7 +408,9 @@ class Trade:
     issuer: Entity
     owners: tuple[Entity, ...] = ()
     superseded_by: str | None = None  # accession of a later amendment restating this trade
+    superseded_on: str | None = None  # when that amendment was filed
     filing_amended_by: str | None = None  # the filing's latest amendment, matched row or not
+    filing_amended_on: str | None = None
 
     @property
     def value(self) -> float | None:
@@ -366,16 +497,68 @@ def rebuild_derived(conn: sqlite3.Connection) -> None:
     rebuild_links(conn)
     conn.execute("DELETE FROM superseded")
     conn.execute("DELETE FROM amended")
+    _match_amendments(conn)
+    conn.execute(f"PRAGMA user_version = {DERIVED_VERSION}")
+
+
+def _match_amendments(conn: sqlite3.Connection) -> None:
+    """Fill the empty `superseded` and `amended` from the filings this connection sees."""
     matches = amendments.find(conn)
     conn.executemany(_REBUILD_SUPERSEDED, [(*key, by) for key, by in matches.trades.items()])
     conn.executemany("INSERT INTO amended VALUES (?, ?)", matches.filings.items())
-    conn.execute(f"PRAGMA user_version = {DERIVED_VERSION}")
 
 
 def rebuild_links(conn: sqlite3.Connection) -> None:
     """Roll per-filing roles up into one link per owner and company (call inside a load)."""
     conn.execute("DELETE FROM link")
     conn.execute(_REBUILD_LINKS)
+
+
+def delete_orphans(conn: sqlite3.Connection) -> None:
+    """Drop entities that no loaded filing of any kind mentions any more (call inside a load)."""
+    conn.execute(_ORPHANS)
+    for table in _DETAIL_TABLES:
+        conn.execute(f"DELETE FROM {table} WHERE cik NOT IN (SELECT cik FROM entity)")
+
+
+def limit_to(conn: sqlite3.Connection, day: date) -> None:
+    """Make every later query on this connection see only filings made on or before `day`.
+
+    SQLite looks a table name up among temporary objects first, so a temporary view named after
+    each dated table hides its later rows; the stored data is untouched. Links are rolled up and
+    amended trades matched again from what is left, so no later amendment marks an earlier trade.
+    A `financial` row counts by the filing it cites, so a figure given again later is missing, not
+    wrong. Entities (latest name, ticker), company details and facts from
+    outside the SEC have no filing date, so they stay as they are now. Give any new table whose
+    rows come from filings a view here.
+    """
+    views = {"filing": f"t.filed <= '{day.isoformat()}'"}
+    for table in ("formd_filing", "form144_notice", "company_event", "financial"):
+        views[table] = views["filing"]
+    for table in ("skipped", "form144_skipped"):  # days of the index, which are filing dates
+        views[table] = f"t.day <= '{day.isoformat()}'"
+    for table, parent in (
+        ("role", "filing"),
+        ("txn", "filing"),
+        ("formd_issuer", "formd_filing"),
+        ("formd_person", "formd_filing"),
+        ("form144_line", "form144_notice"),
+    ):
+        views[table] = (
+            f"EXISTS (SELECT 1 FROM main.{parent} f WHERE f.accession = t.accession"
+            f" AND f.filed <= '{day.isoformat()}')"
+        )
+    for table, keep in views.items():
+        conn.execute(f"CREATE TEMP VIEW {table} AS SELECT * FROM main.{table} t WHERE {keep}")
+    conn.execute("CREATE TEMP TABLE link AS SELECT * FROM main.link WHERE 0")
+    conn.execute(_REBUILD_LINKS)
+    # Keyed like the stored ones, because every trade is looked up in both.
+    conn.execute(
+        "CREATE TEMP TABLE superseded (accession, derivative, seq, by_accession,"
+        " PRIMARY KEY (accession, derivative, seq)) WITHOUT ROWID"
+    )
+    conn.execute("CREATE TEMP TABLE amended (accession PRIMARY KEY, by_accession) WITHOUT ROWID")
+    _match_amendments(conn)
 
 
 def is_empty(conn: sqlite3.Connection) -> bool:
@@ -447,6 +630,7 @@ def search(conn: sqlite3.Connection, text: str, limit: int = 15) -> list[tuple[E
         f"""SELECT {_ENTITY},
                    (SELECT COUNT(*) FROM filing f WHERE f.issuer_cik = e.cik)
                    + (SELECT COUNT(*) FROM role r WHERE r.owner_cik = e.cik)
+                   + (SELECT COUNT(*) FROM formd_issuer d WHERE d.cik = e.cik)
                    + (SELECT COUNT(*) FROM form144_notice n
                        WHERE n.issuer_cik = e.cik OR n.seller_cik = e.cik) AS activity
               FROM entity e
@@ -507,7 +691,9 @@ def _trades(conn: sqlite3.Connection, rows: list[sqlite3.Row]) -> list[Trade]:
             issuer=_entity(row, "i_"),
             owners=tuple(owners.get(row["accession"], ())),
             superseded_by=row["superseded_by"],
+            superseded_on=row["superseded_on"],
             filing_amended_by=row["filing_amended_by"],
+            filing_amended_on=row["filing_amended_on"],
         )
         for row in rows
     ]
@@ -533,6 +719,21 @@ def superseded_count(conn: sqlite3.Connection, cik: int) -> int:
     return conn.execute(
         f"SELECT COUNT(*) FROM superseded t WHERE {_TRADES_OF}", {"cik": cik}
     ).fetchone()[0]
+
+
+def filing_trades(conn: sqlite3.Connection, accessions: Iterable[str]) -> dict[str, list[Trade]]:
+    """Each filing's transactions in the order filed, keyed by accession number."""
+    found: dict[str, list[Trade]] = defaultdict(list)
+    for chunk in batched(accessions, 500):
+        marks = ",".join("?" * len(chunk))
+        rows = conn.execute(
+            f"""SELECT {_TRADE} FROM {_TRADE_FROM} WHERE t.accession IN ({marks})
+                 ORDER BY t.accession, t.derivative, t.seq""",
+            chunk,
+        ).fetchall()
+        for trade in _trades(conn, rows):
+            found[trade.accession].append(trade)
+    return found
 
 
 def neighborhood(
@@ -685,11 +886,13 @@ def largest_trades(
 
 
 def activity(conn: sqlite3.Connection) -> dict[int, int]:
-    """How many filings each entity appears in, as company, insider or Form 144 seller."""
+    """How many filings each entity appears in, in any part: company, insider, issuer or seller."""
     counts: dict[int, int] = defaultdict(int)
     for cik, n in conn.execute("SELECT issuer_cik, COUNT(*) FROM filing GROUP BY issuer_cik"):
         counts[cik] += n
     for cik, n in conn.execute("SELECT owner_cik, COUNT(*) FROM role GROUP BY owner_cik"):
+        counts[cik] += n
+    for cik, n in conn.execute("SELECT cik, COUNT(*) FROM formd_issuer GROUP BY cik"):
         counts[cik] += n
     for side in ("issuer_cik", "seller_cik"):
         for cik, n in conn.execute(f"SELECT {side}, COUNT(*) FROM form144_notice GROUP BY {side}"):

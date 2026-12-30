@@ -1,0 +1,40 @@
+name: Report a data error
+description: Something on the EDGAR Graph site doesn't match the SEC filing it came from.
+title: "Data error: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **This report is public.** Don't include private details such as a home address, phone number, email address, date of birth or account number, yours or anyone else's. A link to the filing on sec.gov is enough.
+
+        We can fix what this project does to a filing: how it is read, matched and named. We can't change what a filing says. If the filing itself is wrong, only the person or company that filed it can correct it, by filing an amendment with the SEC. [What can be fixed here](https://github.com/grffn9/edgar-graph/blob/main/CORRECTIONS.md)
+  - type: input
+    id: page
+    attributes:
+      label: Page address
+      description: The page on the site that shows the error. Filled in for you when you come from a published page.
+    validations:
+      required: true
+  - type: input
+    id: filing
+    attributes:
+      label: SEC filing
+      description: The link to the filing on the page, or the accession number (such as 0001140361-26-038021). Leave empty if the error isn't about one filing.
+  - type: dropdown
+    id: kind
+    attributes:
+      label: What kind of error is it?
+      options:
+        - A value is different from the filing (date, shares, price, role, amount raised)
+        - A filing, trade or offering is missing, repeated or on the wrong page
+        - A name is shown wrongly, or a person is shown as a fund (or the reverse)
+        - Something else
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: What does the site show, and what does the filing say?
+      description: Public information only.
+    validations:
+      required: true

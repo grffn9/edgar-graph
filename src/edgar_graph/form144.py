@@ -83,6 +83,7 @@ class Notice:
     plan_dates: tuple[str, ...]
     lines: tuple[Line, ...]
     replaced_by: str | None = None  # the latest amendment of this notice
+    replaced_on: str | None = None  # when that amendment was filed
     repeats: str | None = None  # an earlier notice with exactly the same contents
 
     @property
@@ -334,8 +335,14 @@ def _mark(found: list[Notice]) -> list[Notice]:
         original = first.setdefault(same, n.accession)
         if original != n.accession and n.accession not in replaced:
             repeats[n.accession] = original
+    filed = {n.accession: n.filed for n in found}
     return [
-        replace(n, replaced_by=replaced.get(n.accession), repeats=repeats.get(n.accession))
+        replace(
+            n,
+            replaced_by=replaced.get(n.accession),
+            replaced_on=filed.get(replaced.get(n.accession, "")),
+            repeats=repeats.get(n.accession),
+        )
         for n in found
     ]
 
@@ -383,4 +390,6 @@ def _json(notice: Notice) -> dict[str, Any]:
         if other:
             out[key] = other
             out[f"{key}_url"] = store.filing_url(notice.issuer.cik, other)
+    if notice.replaced_on:
+        out["by_filed"] = notice.replaced_on
     return out

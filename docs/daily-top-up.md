@@ -1,6 +1,6 @@
 # Daily top-up and amended trades
 
-The first slice of phase 2. It adds insider filings newer than the last quarterly data set and matches amended trades to the rows they restate, from import to the site.
+The first part of phase 2. It adds insider filings newer than the last quarterly data set and matches amended trades to the rows they restate, from import to the site.
 
 ## Import
 
@@ -58,11 +58,13 @@ Known limits:
 
 **Existing databases.** The next command adds the column and matches again. The dates themselves come from the filings, so run `edgar-graph ingest` again for each loaded quarter; a zip still in the data folder isn't downloaded again. Until then the rule for amendments without a date applies.
 
+**On a past date.** `show --as-of` matches again using only the filings made by that date. A page on the site drops a mark if the latest amendment came later, because its file names only that one.
+
 **Filing counts** still count both versions, in search order and on links. Each is a real filing, and the count is shown as filings and not as trades.
 
 **Not measured.** The rule was written from the cases described in issue 13 and tested on invented filings only. The number of marks on a real quarter and their error rate are unknown.
 
-## Not in this slice
+## Not in this part
 
 - **Schedules 13D/13G.** 13G identity seems to need the filing header, because the two published samples checked have no owner CIK in the XML. Confirm that on real filings before fixing a schema. Keep these holders out of `link`: they aren't insiders, and index funds would connect almost every company.
 - **Form 13F.** Its holdings have a CUSIP and no issuer CIK, and no official crosswalk was found, so it can't meet the CIK-only rule yet.
