@@ -576,8 +576,51 @@
           li("Filings include street addresses. This site never stores or shows them."),
           li("Nothing here is investment advice."),
         ),
+        correctionsHelp(),
       ),
     );
+  }
+
+  // ---------- corrections ----------
+
+  const REPO = "https://github.com/grffn9/edgar-graph";
+
+  // Prefill the page address only on a published (https) site, and only from the site's own
+  // routes, so nothing else in the address bar ends up in a public report.
+  function reportUrl({ protocol, origin, pathname, hash }) {
+    const form = `${REPO}/issues/new?template=data-error.yml`;
+    if (protocol !== "https:") return form;
+    const page = /^#\/(about|e\/\d+)$/.test(hash) ? hash : "#/";
+    return `${form}&page=${encodeURIComponent(origin + pathname + page)}`;
+  }
+
+  function correctionsHelp() {
+    return [
+      el("h2", {}, "Errors and corrections"),
+      el(
+        "p",
+        {},
+        "Use “Report an error” at the bottom of any page. Reports are public and need a GitHub account, so leave out " +
+          "private details such as home addresses, phone numbers and email addresses.",
+      ),
+      el(
+        "ul",
+        {},
+        el(
+          "li",
+          {},
+          "Can be fixed here: values read wrongly from a filing, filings or trades that are missing, repeated or " +
+            "matched to the wrong page, and names generated wrongly.",
+        ),
+        el(
+          "li",
+          {},
+          "Needs an amended SEC filing: anything the filing itself says. Only the person or company that filed it can " +
+            "correct it, by filing an amendment with the SEC.",
+        ),
+      ),
+      el("p", {}, "Fixes to published data are listed in the ", external(`${REPO}/blob/main/CORRECTIONS.md`, "corrections log"), "."),
+    ];
   }
 
   // ---------- search ----------
@@ -679,6 +722,7 @@
   async function route() {
     const hash = location.hash || "#/";
     const match = hash.match(/^#\/e\/(\d+)$/);
+    document.getElementById("report-link").href = reportUrl(location);
     try {
       if (match) await renderEntity(Number(match[1]));
       else if (hash === "#/about") await renderAbout();

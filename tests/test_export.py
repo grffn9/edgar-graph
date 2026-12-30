@@ -1,8 +1,11 @@
 import json
+from pathlib import Path
 
 from conftest import ACME, FUND, GLOBEX, JANE, SECRET_ADDRESS
 
 from edgar_graph import export
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
 def read(path):
@@ -60,3 +63,20 @@ def test_exported_site_contains_no_street_addresses(db, tmp_path):
     text = "".join(p.read_text(encoding="utf-8") for p in out.rglob("*.json"))
     for secret in SECRET_ADDRESS:
         assert secret not in text
+
+
+def test_every_page_links_to_the_error_form_and_corrections_log(db, tmp_path):
+    out = tmp_path / "public"
+    export.export_site(db, out)
+    # The footer in index.html sits outside #app, so every route shows it.
+    footer = (out / "index.html").read_text(encoding="utf-8").split("</main>")[1]
+    assert 'id="report-link"' in footer
+    assert "https://github.com/grffn9/edgar-graph/issues/new?template=data-error.yml" in footer
+    assert "https://github.com/grffn9/edgar-graph/blob/main/CORRECTIONS.md" in footer
+    assert (REPO_ROOT / "CORRECTIONS.md").is_file()
+
+    # GitHub prefills a form field from the query parameter named after its id.
+    form = (REPO_ROOT / ".github/ISSUE_TEMPLATE/data-error.yml").read_text(encoding="utf-8")
+    assert "    id: page\n" in form
+    assert "template=data-error.yml`" in (out / "app.js").read_text(encoding="utf-8")
+    assert "&page=${encodeURIComponent(" in (out / "app.js").read_text(encoding="utf-8")
