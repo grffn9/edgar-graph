@@ -32,11 +32,11 @@ def dated_tables(conn):
 
 def test_every_table_with_filings_follows_the_date(graph):
     expected = dated_tables(graph)
-    assert {"company_event", "financial", "formd_person", "link"} <= expected
+    assert {"auditor", "company_event", "financial", "formd_person", "link"} <= expected
     store.limit_to(graph, date(2024, 6, 1))
     limited = {r[0] for r in graph.execute("SELECT name FROM sqlite_temp_master")}
     assert limited == expected
-    for table in ("company_event", "financial"):
+    for table in ("company_event", "financial", "auditor"):
         latest = graph.execute(f"SELECT MAX(filed) FROM {table}").fetchone()[0]
         assert latest is None or latest <= "2024-06-01"
 
@@ -77,7 +77,13 @@ def test_page_says_when_older_events_are_missing(pages, monkeypatch):  # noqa: F
 
 def test_about_names_each_source_loaded(pages):  # noqa: F811
     [about] = pages("#/about")
-    for words in ("Form D,", "on Form 8-K", "companies' annual reports", "links to Wikidata"):
+    for words in (
+        "Form D,",
+        "on Form 8-K",
+        "companies' annual reports",
+        "audit firms",
+        "links to Wikidata",
+    ):
         assert words in about["text"].split("Where the data comes from")[0]
 
 
@@ -108,7 +114,14 @@ def test_a_figure_given_again_later_is_missing_not_wrong(db, tmp_path):
 def test_stats_lists_every_source(capsys, graph, db_path):
     assert main(["--db", str(db_path), "stats"]) == 0
     out = capsys.readouterr().out
-    for heading in ("Form D:", "8-K events:", "Annual data:", "Outside data:", "Filings:"):
+    for heading in (
+        "Form D:",
+        "8-K events:",
+        "Annual data:",
+        "Auditors:",
+        "Outside data:",
+        "Filings:",
+    ):
         assert heading in out
     assert "wikidata 20" in out and "gleif 20" in out
 
@@ -116,7 +129,7 @@ def test_stats_lists_every_source(capsys, graph, db_path):
 def test_nothing_describes_an_entity_that_left_the_graph(graph):
     tables = {
         *("company_detail", "company_listing", "former_name", "company_event"),
-        *("financial", "wikidata_item", "gleif_parent"),
+        *("financial", "auditor", "wikidata_item", "gleif_parent"),
     }
     assert all(graph.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0] for t in tables)
     with graph:

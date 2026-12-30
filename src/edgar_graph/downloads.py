@@ -169,6 +169,21 @@ FINANCIAL = Table(
     },
     optional=True,
 )
+AUDITOR = Table(
+    "auditor",
+    "One row per annual report and audit firm: the company was audited by that firm.",
+    {
+        "accession": "The SEC's accession number of the annual report.",
+        "cik": "The company. Matches entity.cik.",
+        "firm_id": "The auditor's ID at the Public Company Accounting Oversight Board (PCAOB), as "
+        "filed.",
+        "form": "Form type, such as 10-K, with /A for an amendment.",
+        "filed": "Date filed (YYYY-MM-DD).",
+        "period": "Balance sheet date (YYYY-MM-DD), which the SEC may round to a month end.",
+        "data_set": "The SEC data set the report was loaded from: a quarter or a month.",
+    },
+    optional=True,
+)
 FORMD_FILING = Table(
     "formd_filing",
     "One row per Form D notice of a private offering, including amendments.",
@@ -229,9 +244,9 @@ GLEIF_PARENT = Table(
 )
 
 # The allow list: add a Table here to publish it, remove it to stop. Left out on purpose are
-# filing.remarks, role.title, link.title and txn.security, which are free text typed by filers
-# and could hold anything; formd_person, which names people the SEC gives no ID for, with notes
-# typed by filers; and load_log and formd_load, which hold the names of local files.
+# filing.remarks, role.title, link.title, txn.security and auditor.name, which are free text
+# typed by filers and could hold anything; formd_person, which names people the SEC gives no ID
+# for, with notes typed by filers; and load_log and formd_load, which hold the names of local files.
 PUBLISHED: tuple[Table, ...] = (
     ENTITY,
     FILING,
@@ -243,6 +258,7 @@ PUBLISHED: tuple[Table, ...] = (
     FORMER_NAME,
     COMPANY_EVENT,
     FINANCIAL,
+    AUDITOR,
     FORMD_FILING,
     FORMD_ISSUER,
     WIKIDATA_ITEM,
@@ -280,6 +296,10 @@ FINANCIAL_LIMITS = (
     "the same thing. A blank is left where no listed tag gives a total, as at many banks.",
     "Share counts are as of the date given and are not adjusted for later stock splits. "
     "Companies that report each share class separately often have none.",
+)
+AUDITOR_LIMITS = (
+    "Auditors are identified only by PCAOB firm ID. The name a report gives is left out, and a "
+    "report without an ID is missing. Reports give one for periods ending after 15 December 2021.",
 )
 OUTSIDE_LIMITS = (
     "Tables named wikidata_* and gleif_* come from outside the SEC. Both sources publish under "
@@ -360,12 +380,14 @@ def write_downloads(
     details = COMPANY_DETAIL in tables
     has_events = COMPANY_EVENT in tables
     has_figures = FINANCIAL in tables
+    has_auditors = AUDITOR in tables
     limits = [
         *LIMITS,
         *(FORM_D_LIMITS if form_d else ()),
         *(DETAIL_LIMITS if details else ()),
         *(EVENT_LIMITS if has_events else ()),
         *(FINANCIAL_LIMITS if has_figures else ()),
+        *(AUDITOR_LIMITS if has_auditors else ()),
         *(OUTSIDE_LIMITS if WIKIDATA_ITEM in tables else ()),
     ]
     sources = ["SEC insider transactions data sets (Forms 3, 4 and 5)"]
@@ -377,6 +399,8 @@ def write_downloads(
         sources.append("SEC bulk submissions file (item numbers of Form 8-K filings)")
     if has_figures:
         sources.append("SEC company facts file (annual figures from XBRL)")
+    if has_auditors:
+        sources.append("SEC Financial Statement and Notes data sets (auditors' PCAOB firm IDs)")
     if WIKIDATA_ITEM in tables:
         sources.append("Wikidata, wikidata.org (Wikidata items, legal entity IDs)")
     if GLEIF_PARENT in tables:

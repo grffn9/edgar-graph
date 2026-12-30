@@ -14,6 +14,7 @@ from pathlib import Path
 
 from edgar_graph import (
     __version__,
+    auditors,
     codes,
     companies,
     datasette,
@@ -24,6 +25,7 @@ from edgar_graph import (
     formd,
     load,
     outside,
+    quality,
     rss,
     sec,
     store,
@@ -108,6 +110,14 @@ def build_parser() -> argparse.ArgumentParser:
     _add_download_options(money)
     money.set_defaults(handler=cmd_financials)
 
+    audits = sub.add_parser(
+        "auditors", help="add who audited each annual report, by PCAOB firm ID (XBRL)"
+    )
+    audits.add_argument("periods", nargs="*", help="quarters (2025q3) or recent months (2026_11)")
+    audits.add_argument("--file", type=Path, help="load a data-set zip you already have")
+    _add_download_options(audits)
+    audits.set_defaults(handler=cmd_auditors)
+
     for name, handler, about in (
         ("wikidata", cmd_wikidata, "add Wikidata items and legal entity IDs, matched by CIK only"),
         ("gleif", cmd_gleif, "add parent companies from GLEIF (run `wikidata` first)"),
@@ -122,6 +132,12 @@ def build_parser() -> argparse.ArgumentParser:
         extra.set_defaults(handler=handler)
 
     sub.add_parser("stats", help="what's loaded").set_defaults(handler=cmd_stats)
+
+    checks = sub.add_parser(
+        "quality", help="count repeated and malformed filings, with examples (changes nothing)"
+    )
+    checks.add_argument("--examples", type=int, default=3, help="to list per case (default: 3)")
+    checks.set_defaults(handler=cmd_quality)
 
     search = sub.add_parser("search", help="find companies, people and funds")
     search.add_argument("text")
@@ -289,6 +305,36 @@ def cmd_financials(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_auditors(args: argparse.Namespace) -> int:
+    if not args.periods and not args.file:
+        raise CliError("Name a period, e.g. `edgar-graph auditors 2025q3`, or pass --file")
+    if args.file and not args.file.is_file():
+        raise CliError(f"No such file: {args.file}")
+    try:
+        periods = [auditors.parse_period(text) for text in args.periods]
+    except ValueError as err:
+        raise CliError(str(err)) from err
+    jobs: list[tuple[Path, str | None]] = [(args.file, None)] if args.file else []
+    with _db(args.db, need_data=True) as conn:
+        client = None
+        for period in periods:
+            path = args.data_dir / auditors.zip_name(period)
+            if not path.exists():
+                client = client or sec.SecClient(sec.user_agent(args.user_agent))
+                print(f"Downloading {path.name} from sec.gov (up to 600 MB) ...", flush=True)
+                path = auditors.download(client, period, args.data_dir)
+            jobs.append((path, period))
+        for zip_path, label in jobs:
+            result = auditors.load_auditors(conn, zip_path, label)
+            print(
+                f"Loaded auditors {result.data_set}: {result.reports:,} annual reports of "
+                f"{result.companies:,} companies, audited by {result.firms:,} firms"
+            )
+            if result.without:
+                print(f"No auditor ID:  {result.without:,} annual reports")
+    return 0
+
+
 def cmd_wikidata(args: argparse.Namespace) -> int:
     with _db(args.db, need_data=True) as conn:
         path = _source_file(
@@ -358,6 +404,7 @@ def cmd_stats(args: argparse.Namespace) -> int:
         form_d = formd.stats(conn)
         reported = events.stats(conn)
         annual = financials.stats(conn)
+        audits = auditors.stats(conn)
         from_outside = outside.stats(conn)
     if form_d:
         print(
@@ -375,6 +422,11 @@ def cmd_stats(args: argparse.Namespace) -> int:
             f"Annual data:   {annual['figures']:,} figures of {annual['companies']:,} companies "
             f"(filed {annual['first_filed']} to {annual['last_filed']})"
         )
+    if audits:
+        print(
+            f"Auditors:      {audits['reports']:,} annual reports of {audits['companies']:,} "
+            f"companies ({', '.join(audits['data_sets'])})"
+        )
     if from_outside:
         loaded = (f"{source} {day}" for source, day in from_outside.items())
         print(f"Outside data:  loaded from {', '.join(loaded)}")
@@ -391,6 +443,20 @@ def cmd_stats(args: argparse.Namespace) -> int:
     print(f"Organizations: {stats['organizations']:,}")
     print(f"Insider links: {stats['links']:,}")
     print(f"Transactions:  {stats['transactions']:,}")
+    return 0
+
+
+def cmd_quality(args: argparse.Namespace) -> int:
+    if not args.db.exists():
+        raise CliError(f"No database at {args.db}. Load data first: edgar-graph ingest 2026q3")
+    try:
+        with contextlib.closing(quality.open_read_only(args.db)) as conn:
+            if store.is_empty(conn):
+                raise CliError("The database has no filings yet. Run: edgar-graph ingest 2026q3")
+            for line in quality.describe(quality.measure(conn), max(0, args.examples)):
+                print(line)
+    except sqlite3.DatabaseError as err:
+        raise CliError(f"Can't read {args.db} as a graph ({err})") from err
     return 0
 
 
@@ -439,6 +505,7 @@ def cmd_show(args: argparse.Namespace) -> int:
         reported = events.describe(conn, entity.cik, args.limit)
         profile = companies.profile(conn, entity)
         annual = list(financials.describe(conn, entity.cik))
+        audits = list(auditors.describe(conn, entity.cik))
         from_outside = outside.describe(conn, entity)
 
     print(entity.label())
@@ -455,7 +522,7 @@ def cmd_show(args: argparse.Namespace) -> int:
             print("Annual figures given again in a report filed after that are left out.")
     if profile:
         _print_profile(profile)
-    for line in (*annual, *from_outside):
+    for line in (*annual, *audits, *from_outside):
         print(line)
     for heading, direction in (("Insiders", "insider"), ("Insider of", "insider_of")):
         rows = [link for link in links if link.direction == direction]
@@ -497,6 +564,7 @@ def cmd_show(args: argparse.Namespace) -> int:
                 ("amended", trade.amended),
                 (f"derivative: {trade.security}", trade.derivative),
                 ("unusual price, check the filing", check.status(trade) == "unusual"),
+                ("dated after the filing, check it", trade.misdated),
             )
             if on
         ]

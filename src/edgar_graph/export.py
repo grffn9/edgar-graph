@@ -14,7 +14,7 @@ from itertools import groupby
 from pathlib import Path
 from typing import Any
 
-from edgar_graph import codes, companies, events, financials, formd, outside, rss, store
+from edgar_graph import auditors, codes, companies, events, financials, formd, outside, rss, store
 
 APP_FILES = ("index.html", "app.js", "style.css")
 TRADES_PER_ENTITY = 300
@@ -102,6 +102,7 @@ def entity_json(
             "left_out": hood.left_out,
         },
         **financials.page_json(conn, entity.cik),
+        **auditors.page_json(conn, entity.cik),
         "outside": outside.page_json(conn, entity),
         **formd.page_json(conn, entity.cik),
         **events.page_json(conn, entity.cik),
@@ -170,6 +171,7 @@ def export_site(
         "formd": formd.stats(conn),
         "events": events.stats(conn),
         "financials": financials.stats(conn),
+        "auditors": auditors.stats(conn),
         "outside": outside.stats(conn),
     }
     writer.json(data_dir / "meta.json", meta)

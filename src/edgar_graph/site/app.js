@@ -148,6 +148,7 @@
       tx: filedBy(e.tx),
       events: e.events && filedBy(e.events),
       financials: e.financials && filedBy(e.financials),
+      auditors: e.auditors && filedBy(e.auditors),
       feed: null, // lists only the newest filings
       graph: {
         nodes: [
@@ -186,7 +187,7 @@
   }
 
   function asOfForm(cik, meta) {
-    const days = [meta, meta.formd || {}, meta.events || {}, meta.financials || {}];
+    const days = [meta, meta.formd || {}, meta.events || {}, meta.financials || {}, meta.auditors || {}];
     const min = days.map((m) => m.first_filed).filter(Boolean).sort()[0];
     const max = days.map((m) => m.last_filed).filter(Boolean).sort().at(-1);
     const field = el("input", { type: "date", id: "asof", required: true, value: asOf, min, max });
@@ -262,6 +263,11 @@
     );
   }
 
+  // A trade can't be dated after the filing that reports it. The site shows such a date as filed, but
+  // places the row by its filing date, so that a year typed as 2206 doesn't stay at the top for good.
+  const misdated = (t) => Boolean(t.date) && t.date > t.filed;
+  const sortDate = (t) => (misdated(t) ? t.filed : t.date || "");
+
   function notes(t) {
     const tags = [];
     const tag = (text, title) => tags.push(el("span", { class: "tag", title }, text));
@@ -276,6 +282,9 @@
         asOf ? "unusual price (current check)" : "unusual price",
         `${asOf ? `Checked against all loaded filings, including any made after ${asOf}. ` : ""}This price is far from what other insiders of this company reported, so it may be a typing error in the filing. Check the source filing.`,
       );
+    }
+    if (misdated(t)) {
+      tag("date after filing", `Dated after its filing (${t.filed}), so it may be a typing error in the filing. Listed by filing date. Check the source filing.`);
     }
     return tags;
   }
@@ -479,7 +488,7 @@
       );
     }
     // Newest first. The sort keeps the exported order within a day, so transactions stay as they were.
-    const rows = [...e.tx, ...e.events].sort((a, b) => (b.date || "").localeCompare(a.date || ""));
+    const rows = [...e.tx, ...e.events].sort((a, b) => sortDate(b).localeCompare(sortDate(a)));
     const notes = [
       "Insider transactions by trade date, and events the company reported on Form 8-K by event date. They are " +
         "listed together by date only: being close in time doesn't mean that one led to the other. Events can go " +
@@ -546,6 +555,7 @@
       ),
       companyDetails(e.profile),
       annualFigures(e.financials),
+      auditedBy(e.auditors, meta),
       outsideFacts(e.outside),
       connections(e),
       insiders.length
@@ -659,6 +669,44 @@
                         ? [`An earlier filing gave ${amount(f.earlier.value, f.unit)} (${f.earlier.filed} · `, source(f.earlier), ")"]
                         : "",
                     ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+    );
+  }
+
+  // ---------- auditors (from the SEC's Financial Statement and Notes data sets) ----------
+
+  function auditedBy(rows, meta) {
+    if (!rows) return null;
+    const head = ["Audited by", "PCAOB firm ID", "Period ending", "Source"];
+    return section(
+      "Audited by",
+      "The audit firm that each annual report names. Firms are identified by the ID the Public Company Accounting " +
+        "Oversight Board (PCAOB) gave them, and the name is the one in that filing. Loaded here: " +
+        `${meta.auditors.data_sets.join(", ")}.`,
+      !rows.length
+        ? el("p", { class: "muted" }, `None of the annual reports loaded for this company had been filed by ${asOf}.`)
+        : el(
+            "div",
+            { class: "table-wrap" },
+            el(
+              "table",
+              {},
+              el("thead", {}, el("tr", {}, head.map((title) => el("th", { scope: "col" }, title)))),
+              el(
+                "tbody",
+                {},
+                rows.map((a) =>
+                  el(
+                    "tr",
+                    {},
+                    el("td", {}, a.name || "Name not clear from the data"),
+                    el("td", {}, String(a.firm)),
+                    el("td", {}, a.period || "—"),
+                    el("td", {}, `${a.filed} · `, external(a.url, `Form ${a.form}`, `SEC filing ${a.acc}`)),
                   ),
                 ),
               ),
@@ -948,6 +996,7 @@
       meta.formd?.quarters && "the private fundraises that companies and funds report on Form D",
       meta.events?.items && "certain events that companies report on Form 8-K",
       meta.financials?.figures && "a few figures from companies' annual reports",
+      meta.auditors?.reports && "the audit firms that annual reports name",
       meta.outside?.wikidata && "links to Wikidata and legal entity IDs, from outside the SEC",
     ].filter(Boolean);
     setView(
@@ -1020,6 +1069,19 @@
                 "in annual reports. Quarterly reports are not used. Share counts are for the date shown and are not " +
                 "adjusted for later stock splits. Two companies' revenue may not be measured the same way, and a figure " +
                 "is left out when a company reports no total for it.",
+            )
+          : null,
+        meta.auditors?.reports
+          ? el(
+              "p",
+              {},
+              "Auditors come from the SEC's ",
+              external(
+                "https://www.sec.gov/data-research/financial-statement-notes-data-sets",
+                "Financial Statement and Notes data sets",
+              ),
+              `. Loaded here: ${meta.auditors.data_sets.join(", ")} (${plural(meta.auditors.reports, "annual report")}). ` +
+                "A firm is identified only by its PCAOB ID, which annual reports give for periods ending after 15 December 2021.",
             )
           : null,
         meta.outside?.wikidata
