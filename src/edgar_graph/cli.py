@@ -25,6 +25,7 @@ from edgar_graph import (
     formd,
     load,
     outside,
+    quality,
     rss,
     sec,
     store,
@@ -131,6 +132,12 @@ def build_parser() -> argparse.ArgumentParser:
         extra.set_defaults(handler=handler)
 
     sub.add_parser("stats", help="what's loaded").set_defaults(handler=cmd_stats)
+
+    checks = sub.add_parser(
+        "quality", help="count repeated and malformed filings, with examples (changes nothing)"
+    )
+    checks.add_argument("--examples", type=int, default=3, help="to list per case (default: 3)")
+    checks.set_defaults(handler=cmd_quality)
 
     search = sub.add_parser("search", help="find companies, people and funds")
     search.add_argument("text")
@@ -439,6 +446,20 @@ def cmd_stats(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_quality(args: argparse.Namespace) -> int:
+    if not args.db.exists():
+        raise CliError(f"No database at {args.db}. Load data first: edgar-graph ingest 2026q3")
+    try:
+        with contextlib.closing(quality.open_read_only(args.db)) as conn:
+            if store.is_empty(conn):
+                raise CliError("The database has no filings yet. Run: edgar-graph ingest 2026q3")
+            for line in quality.describe(quality.measure(conn), max(0, args.examples)):
+                print(line)
+    except sqlite3.DatabaseError as err:
+        raise CliError(f"Can't read {args.db} as a graph ({err})") from err
+    return 0
+
+
 def cmd_search(args: argparse.Namespace) -> int:
     with _db(args.db, need_data=True) as conn:
         found = store.search(conn, args.text, args.limit)
@@ -543,6 +564,7 @@ def cmd_show(args: argparse.Namespace) -> int:
                 ("amended", trade.amended),
                 (f"derivative: {trade.security}", trade.derivative),
                 ("unusual price, check the filing", check.status(trade) == "unusual"),
+                ("dated after the filing, check it", trade.misdated),
             )
             if on
         ]

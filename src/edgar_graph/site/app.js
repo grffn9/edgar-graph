@@ -263,6 +263,11 @@
     );
   }
 
+  // A trade can't be dated after the filing that reports it. The site shows such a date as filed, but
+  // places the row by its filing date, so that a year typed as 2206 doesn't stay at the top for good.
+  const misdated = (t) => Boolean(t.date) && t.date > t.filed;
+  const sortDate = (t) => (misdated(t) ? t.filed : t.date || "");
+
   function notes(t) {
     const tags = [];
     const tag = (text, title) => tags.push(el("span", { class: "tag", title }, text));
@@ -277,6 +282,9 @@
         asOf ? "unusual price (current check)" : "unusual price",
         `${asOf ? `Checked against all loaded filings, including any made after ${asOf}. ` : ""}This price is far from what other insiders of this company reported, so it may be a typing error in the filing. Check the source filing.`,
       );
+    }
+    if (misdated(t)) {
+      tag("date after filing", `Dated after its filing (${t.filed}), so it may be a typing error in the filing. Listed by filing date. Check the source filing.`);
     }
     return tags;
   }
@@ -480,7 +488,7 @@
       );
     }
     // Newest first. The sort keeps the exported order within a day, so transactions stay as they were.
-    const rows = [...e.tx, ...e.events].sort((a, b) => (b.date || "").localeCompare(a.date || ""));
+    const rows = [...e.tx, ...e.events].sort((a, b) => sortDate(b).localeCompare(sortDate(a)));
     const notes = [
       "Insider transactions by trade date, and events the company reported on Form 8-K by event date. They are " +
         "listed together by date only: being close in time doesn't mean that one led to the other. Events can go " +
