@@ -14,7 +14,18 @@ from itertools import groupby
 from pathlib import Path
 from typing import Any
 
-from edgar_graph import auditors, codes, companies, events, financials, formd, outside, rss, store
+from edgar_graph import (
+    auditors,
+    codes,
+    companies,
+    events,
+    financials,
+    form144,
+    formd,
+    outside,
+    rss,
+    store,
+)
 
 APP_FILES = ("index.html", "app.js", "style.css")
 TRADES_PER_ENTITY = 300
@@ -41,7 +52,15 @@ def ref(entity: store.Entity) -> list[Any]:
 
 
 def trade_json(trade: store.Trade, check: store.PriceCheck) -> dict[str, Any]:
-    flags = {"odd": 1} if check.status(trade) == "unusual" else {}
+    flags: dict[str, Any] = {"odd": 1} if check.status(trade) == "unusual" else {}
+    if trade.superseded_by:
+        flags["by"] = trade.superseded_by
+        flags["by_filed"] = trade.superseded_on
+        flags["by_url"] = store.filing_url(trade.issuer.cik, trade.superseded_by)
+    elif trade.filing_amended_by:
+        flags["am"] = trade.filing_amended_by
+        flags["am_filed"] = trade.filing_amended_on
+        flags["am_url"] = store.filing_url(trade.issuer.cik, trade.filing_amended_by)
     return {
         **flags,
         "date": trade.date,
@@ -80,6 +99,7 @@ def entity_json(
     conn: sqlite3.Connection, entity: store.Entity, check: store.PriceCheck
 ) -> dict[str, Any]:
     links = store.links(conn, entity.cik)
+    restated = store.superseded_count(conn, entity.cik)
     trades, total = store.transactions(conn, entity.cik, limit=TRADES_PER_ENTITY)
     hood = store.neighborhood(conn, entity, links)
     rings = [(entity, 0)] + [(e, 1) for e in hood.ring1] + [(e, 2) for e in hood.ring2]
@@ -94,6 +114,7 @@ def entity_json(
         "links": [link_json(link) for link in links],
         "tx": [trade_json(trade, check) for trade in trades],
         "tx_total": total,
+        "tx_restated": restated,
         "graph": {
             "nodes": [
                 {"id": e.cik, "label": e.display, "kind": e.kind, "ring": ring} for e, ring in rings
@@ -106,6 +127,7 @@ def entity_json(
         "outside": outside.page_json(conn, entity),
         **formd.page_json(conn, entity.cik),
         **events.page_json(conn, entity.cik),
+        **form144.page_json(conn, entity.cik),
     }
 
 
@@ -173,6 +195,7 @@ def export_site(
         "financials": financials.stats(conn),
         "auditors": auditors.stats(conn),
         "outside": outside.stats(conn),
+        "form144": form144.stats(conn),
     }
     writer.json(data_dir / "meta.json", meta)
     writer.json(data_dir / "codes.json", codes.as_json())

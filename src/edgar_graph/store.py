@@ -6,6 +6,7 @@ and transactions keep their filing's accession number, so they can be traced bac
 a `link` row is a summary and keeps only dates and a filing count.
 """
 
+import re
 import sqlite3
 import statistics
 from collections import defaultdict
@@ -16,8 +17,14 @@ from itertools import batched
 from pathlib import Path
 from typing import Any
 
+from edgar_graph import amendments
 from edgar_graph.names import ticker_symbols
 
+# Kept in PRAGMA user_version once link, superseded and amended match the filings. A lower number
+# means they are out of date: 0 after mark_stale, or an older rule. Raise it when rebuild_derived
+# changes.
+DERIVED_VERSION = 2
+BUSY_SECONDS = 300  # a rebuild in another process holds the write lock for as long as it takes
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS entity (
     cik       INTEGER PRIMARY KEY,
@@ -35,6 +42,7 @@ CREATE TABLE IF NOT EXISTS filing (
     issuer_cik  INTEGER NOT NULL REFERENCES entity (cik),
     plan_10b5_1 INTEGER,      -- the Rule 10b5-1 checkbox (2023+); NULL when not answered
     remarks     TEXT,
+    original_filed TEXT,      -- on an amendment, the filing date of the form it amends, as reported
     quarter     TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS role (
@@ -61,7 +69,7 @@ CREATE TABLE IF NOT EXISTS txn (
     ownership    TEXT,
     PRIMARY KEY (accession, derivative, seq)
 );
-CREATE TABLE IF NOT EXISTS link (  -- rebuilt from role + filing after every load
+CREATE TABLE IF NOT EXISTS link (  -- rebuilt from role + filing, see rebuild_derived
     owner_cik   INTEGER NOT NULL,
     issuer_cik  INTEGER NOT NULL,
     director    INTEGER NOT NULL,
@@ -81,6 +89,25 @@ CREATE TABLE IF NOT EXISTS load_log (
     filings      INTEGER NOT NULL,
     owners       INTEGER NOT NULL,
     transactions INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS daily_log (  -- days loaded from the EDGAR daily index
+    day TEXT PRIMARY KEY
+);
+CREATE TABLE IF NOT EXISTS skipped (  -- daily filings that could not be read
+    accession TEXT PRIMARY KEY,
+    day       TEXT NOT NULL,
+    reason    TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS superseded (  -- rebuilt together with link
+    accession    TEXT NOT NULL,
+    derivative   INTEGER NOT NULL,
+    seq          INTEGER NOT NULL,
+    by_accession TEXT NOT NULL,          -- the latest amendment that restates the trade
+    PRIMARY KEY (accession, derivative, seq)
+);
+CREATE TABLE IF NOT EXISTS amended (  -- rebuilt together with link
+    accession    TEXT PRIMARY KEY,
+    by_accession TEXT NOT NULL           -- the filing's latest amendment
 );
 CREATE TABLE IF NOT EXISTS company_detail (  -- this and the next two: see companies.py
     cik      INTEGER PRIMARY KEY,
@@ -206,6 +233,37 @@ CREATE TABLE IF NOT EXISTS outside_load (
     loaded_at TEXT NOT NULL
 );
 CREATE UNIQUE INDEX IF NOT EXISTS wikidata_item_lei ON wikidata_item (lei);
+
+-- Form 144 notices of proposed sales (form144.py). Kept apart: nothing here feeds `link` or `txn`.
+CREATE TABLE IF NOT EXISTS form144_notice (
+    accession  TEXT PRIMARY KEY,
+    form       TEXT NOT NULL,     -- 144 or 144/A
+    filed      TEXT NOT NULL,
+    issuer_cik INTEGER NOT NULL REFERENCES entity (cik),
+    seller_cik INTEGER NOT NULL REFERENCES entity (cik),
+    account    TEXT,              -- name of the person whose shares they are, as filed
+    amends     TEXT,              -- the notice an amendment says it amends
+    plan_dates TEXT               -- Rule 10b5-1 plan adoption dates, space-separated
+);
+CREATE TABLE IF NOT EXISTS form144_line (  -- one per class of stock
+    accession TEXT NOT NULL REFERENCES form144_notice (accession),
+    seq       INTEGER NOT NULL,
+    security  TEXT,
+    units     REAL,               -- shares proposed for sale, not sold
+    value     REAL,               -- the filer's estimate of their market value
+    sale_date TEXT,               -- approximate planned date
+    PRIMARY KEY (accession, seq)
+);
+CREATE TABLE IF NOT EXISTS form144_day (  -- days whose notices are all loaded
+    day TEXT PRIMARY KEY
+);
+CREATE TABLE IF NOT EXISTS form144_skipped (  -- notices that could not be read
+    accession TEXT PRIMARY KEY,
+    day       TEXT NOT NULL,
+    reason    TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS form144_notice_issuer ON form144_notice (issuer_cik);
+CREATE INDEX IF NOT EXISTS form144_notice_seller ON form144_notice (seller_cik);
 """
 
 UPSERT_ENTITY = """
@@ -223,8 +281,8 @@ ON CONFLICT (cik) DO UPDATE SET
 """
 INSERT_FILING = """
 INSERT OR REPLACE INTO filing
-    (accession, form, filed, period, issuer_cik, plan_10b5_1, remarks, quarter)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    (accession, form, filed, period, issuer_cik, plan_10b5_1, remarks, original_filed, quarter)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 """
 INSERT_ROLE = """
 INSERT OR REPLACE INTO role (accession, owner_cik, director, officer, ten_pct, other, title)
@@ -244,6 +302,8 @@ _ORPHANS = """
 DELETE FROM entity WHERE cik NOT IN (SELECT issuer_cik FROM filing)
     AND cik NOT IN (SELECT owner_cik FROM role)
     AND cik NOT IN (SELECT cik FROM formd_issuer)
+    AND cik NOT IN (SELECT issuer_cik FROM form144_notice)
+    AND cik NOT IN (SELECT seller_cik FROM form144_notice)
 """
 # These only describe entities that are already there, so their rows go when the entity does.
 _DETAIL_TABLES = (
@@ -287,32 +347,24 @@ SELECT {_ENTITY}, l.director, l.officer, l.ten_pct, l.other, l.title,
 _TRADE = """
 t.accession, t.derivative, t.security, t.date, t.code, t.shares, t.price, t.acq_disp,
 t.shares_after, t.ownership, f.form, f.filed, f.plan_10b5_1,
+s.by_accession AS superseded_by, sf.filed AS superseded_on,
+m.by_accession AS filing_amended_by, mf.filed AS filing_amended_on,
 i.cik AS i_cik, i.name AS i_name, i.display AS i_display, i.kind AS i_kind, i.ticker AS i_ticker
 """
 _TRADE_FROM = """
 txn t JOIN filing f ON f.accession = t.accession JOIN entity i ON i.cik = f.issuer_cik
+LEFT JOIN superseded s
+  ON s.accession = t.accession AND s.derivative = t.derivative AND s.seq = t.seq
+LEFT JOIN filing sf ON sf.accession = s.by_accession
+LEFT JOIN amended m ON m.accession = t.accession
+LEFT JOIN filing mf ON mf.accession = m.by_accession
 """
 _TRADES_OF = """
 t.accession IN (SELECT accession FROM filing WHERE issuer_cik = :cik
                 UNION SELECT accession FROM role WHERE owner_cik = :cik)
 """
-# True for a trade that a later amendment by the same filer restates: same company, date and code,
-# and the same shares or price. If the amended row repeats a row of this filing exactly, it only
-# supersedes that row, not its neighbours at the same price.
-_SUPERSEDED = """
-EXISTS (
-    SELECT 1 FROM filing fa JOIN txn a ON a.accession = fa.accession
-     WHERE fa.issuer_cik = f.issuer_cik AND fa.form LIKE '%/A'
-       AND (fa.filed, fa.accession) > (f.filed, f.accession)
-       AND a.derivative = t.derivative AND a.date = t.date AND a.code = t.code
-       AND (a.shares = t.shares OR a.price = t.price)
-       AND ((a.shares = t.shares AND a.price = t.price)
-            OR NOT EXISTS (SELECT 1 FROM txn same
-                            WHERE same.accession = t.accession AND same.derivative = a.derivative
-                              AND same.date = a.date AND same.code = a.code
-                              AND same.shares = a.shares AND same.price = a.price))
-       AND EXISTS (SELECT 1 FROM role ra JOIN role r ON r.owner_cik = ra.owner_cik
-                    WHERE ra.accession = fa.accession AND r.accession = f.accession))
+_REBUILD_SUPERSEDED = """
+INSERT INTO superseded (accession, derivative, seq, by_accession) VALUES (?, ?, ?, ?)
 """
 ROLE_LABELS = (
     ("director", "Director"),
@@ -368,6 +420,10 @@ class Trade:
     plan_10b5_1: int | None
     issuer: Entity
     owners: tuple[Entity, ...] = ()
+    superseded_by: str | None = None  # accession of a later amendment restating this trade
+    superseded_on: str | None = None  # when that amendment was filed
+    filing_amended_by: str | None = None  # the filing's latest amendment, matched row or not
+    filing_amended_on: str | None = None
 
     @property
     def value(self) -> float | None:
@@ -409,10 +465,65 @@ def filing_url(cik: int, accession: str) -> str:
 def connect(path: str | Path) -> sqlite3.Connection:
     if str(path) != ":memory:":
         Path(path).parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(path)
+    conn = sqlite3.connect(path, timeout=BUSY_SECONDS)
     conn.row_factory = sqlite3.Row
     conn.executescript(SCHEMA)
+    _add_new_columns(conn)
+    refresh_derived(conn)  # an older matching rule, or an update that was killed
     return conn
+
+
+def _add_new_columns(conn: sqlite3.Connection) -> None:
+    """Bring a graph made by an older version up to SCHEMA, which only creates whole tables."""
+
+    def outdated() -> bool:
+        columns = {row["name"] for row in conn.execute("PRAGMA table_info(filing)")}
+        return "original_filed" not in columns
+
+    if outdated():
+        with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if outdated():  # another process may have done it while this one waited
+                conn.execute("ALTER TABLE filing ADD COLUMN original_filed TEXT")
+
+
+def is_stale(conn: sqlite3.Connection) -> bool:
+    """Whether links and superseded trades still have to be recomputed."""
+    return conn.execute("PRAGMA user_version").fetchone()[0] < DERIVED_VERSION
+
+
+def mark_stale(conn: sqlite3.Connection) -> None:
+    """Record that links and superseded trades are out of date.
+
+    Call it in the transaction that writes the filings, so the two can't be separated by a crash.
+    """
+    conn.execute("PRAGMA user_version = 0")
+
+
+def refresh_derived(conn: sqlite3.Connection) -> None:
+    """Recompute links and superseded trades in one transaction, if they are out of date."""
+    if not is_stale(conn):
+        return
+    with conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if is_stale(conn):  # another process may have done it while this one waited
+            rebuild_derived(conn)
+
+
+def rebuild_derived(conn: sqlite3.Connection) -> None:
+    """Recompute links and superseded trades (call inside a transaction)."""
+    rebuild_links(conn)
+    conn.execute("DELETE FROM superseded")
+    conn.execute("DELETE FROM amended")
+    _match_amendments(conn)
+    conn.execute(f"PRAGMA user_version = {DERIVED_VERSION}")
+
+
+def _match_amendments(conn: sqlite3.Connection) -> None:
+    """Fill the empty `superseded` and `amended` from the filings this connection sees."""
+    matches = amendments.find(conn)
+    conn.executemany(_REBUILD_SUPERSEDED, [(*key, by) for key, by in matches.trades.items()])
+    conn.executemany("INSERT INTO amended VALUES (?, ?)", matches.filings.items())
 
 
 def rebuild_links(conn: sqlite3.Connection) -> None:
@@ -432,20 +543,24 @@ def limit_to(conn: sqlite3.Connection, day: date) -> None:
     """Make every later query on this connection see only filings made on or before `day`.
 
     SQLite looks a table name up among temporary objects first, so a temporary view named after
-    each dated table hides its later rows; the stored data is untouched. Links are rolled up again
-    from what is left. A `financial` row counts by the filing it cites, so a figure given again
-    later is missing, not wrong. Entities (latest name, ticker), company details and facts from
+    each dated table hides its later rows; the stored data is untouched. Links are rolled up and
+    amended trades matched again from what is left, so no later amendment marks an earlier trade.
+    A `financial` row counts by the filing it cites, so a figure given again later is missing, not
+    wrong. Entities (latest name, ticker), company details and facts from
     outside the SEC have no filing date, so they stay as they are now. Give any new table whose
     rows come from filings a view here.
     """
     views = {"filing": f"t.filed <= '{day.isoformat()}'"}
-    for table in ("formd_filing", "company_event", "financial", "auditor"):
+    for table in ("formd_filing", "form144_notice", "company_event", "financial", "auditor"):
         views[table] = views["filing"]
+    for table in ("skipped", "form144_skipped"):  # days of the index, which are filing dates
+        views[table] = f"t.day <= '{day.isoformat()}'"
     for table, parent in (
         ("role", "filing"),
         ("txn", "filing"),
         ("formd_issuer", "formd_filing"),
         ("formd_person", "formd_filing"),
+        ("form144_line", "form144_notice"),
     ):
         views[table] = (
             f"EXISTS (SELECT 1 FROM main.{parent} f WHERE f.accession = t.accession"
@@ -455,6 +570,13 @@ def limit_to(conn: sqlite3.Connection, day: date) -> None:
         conn.execute(f"CREATE TEMP VIEW {table} AS SELECT * FROM main.{table} t WHERE {keep}")
     conn.execute("CREATE TEMP TABLE link AS SELECT * FROM main.link WHERE 0")
     conn.execute(_REBUILD_LINKS)
+    # Keyed like the stored ones, because every trade is looked up in both.
+    conn.execute(
+        "CREATE TEMP TABLE superseded (accession, derivative, seq, by_accession,"
+        " PRIMARY KEY (accession, derivative, seq)) WITHOUT ROWID"
+    )
+    conn.execute("CREATE TEMP TABLE amended (accession PRIMARY KEY, by_accession) WITHOUT ROWID")
+    _match_amendments(conn)
 
 
 def is_empty(conn: sqlite3.Connection) -> bool:
@@ -526,7 +648,9 @@ def search(conn: sqlite3.Connection, text: str, limit: int = 15) -> list[tuple[E
         f"""SELECT {_ENTITY},
                    (SELECT COUNT(*) FROM filing f WHERE f.issuer_cik = e.cik)
                    + (SELECT COUNT(*) FROM role r WHERE r.owner_cik = e.cik)
-                   + (SELECT COUNT(*) FROM formd_issuer d WHERE d.cik = e.cik) AS activity
+                   + (SELECT COUNT(*) FROM formd_issuer d WHERE d.cik = e.cik)
+                   + (SELECT COUNT(*) FROM form144_notice n
+                       WHERE n.issuer_cik = e.cik OR n.seller_cik = e.cik) AS activity
               FROM entity e
              WHERE {" AND ".join([match] * len(words))}
              ORDER BY upper(coalesce(e.ticker, '')) = upper(?) DESC, activity DESC, e.display
@@ -584,6 +708,10 @@ def _trades(conn: sqlite3.Connection, rows: list[sqlite3.Row]) -> list[Trade]:
             plan_10b5_1=row["plan_10b5_1"],
             issuer=_entity(row, "i_"),
             owners=tuple(owners.get(row["accession"], ())),
+            superseded_by=row["superseded_by"],
+            superseded_on=row["superseded_on"],
+            filing_amended_by=row["filing_amended_by"],
+            filing_amended_on=row["filing_amended_on"],
         )
         for row in rows
     ]
@@ -605,6 +733,13 @@ def transactions(
         params,
     ).fetchall()
     return _trades(conn, rows), total
+
+
+def superseded_count(conn: sqlite3.Connection, cik: int) -> int:
+    """How many of this entity's transactions a later amendment restates."""
+    return conn.execute(
+        f"SELECT COUNT(*) FROM superseded t WHERE {_TRADES_OF}", {"cik": cik}
+    ).fetchone()[0]
 
 
 def filing_trades(conn: sqlite3.Connection, accessions: Iterable[str]) -> dict[str, list[Trade]]:
@@ -709,7 +844,9 @@ class PriceCheck:
             """SELECT f.issuer_cik, r.owner_cik, t.price
                  FROM txn t JOIN filing f ON f.accession = t.accession
                  JOIN role r ON r.accession = t.accession
-                WHERE t.derivative = 0 AND t.price > 0"""
+                WHERE t.derivative = 0 AND t.price > 0
+                  AND NOT EXISTS (SELECT 1 FROM superseded s WHERE s.accession = t.accession
+                                     AND s.derivative = t.derivative AND s.seq = t.seq)"""
         ):
             prices[issuer][owner].append(price)
         self._medians = {
@@ -747,7 +884,7 @@ def largest_trades(
     rows = conn.execute(
         f"""SELECT {_TRADE} FROM {_TRADE_FROM}
              WHERE t.code = ? AND t.derivative = 0 AND t.shares > 0 AND t.price > 0
-               AND NOT {_SUPERSEDED}
+               AND s.by_accession IS NULL
              ORDER BY t.shares * t.price DESC LIMIT ?""",
         (code, limit * 20),
     ).fetchall()
@@ -770,7 +907,7 @@ def largest_trades(
 
 
 def activity(conn: sqlite3.Connection) -> dict[int, int]:
-    """How many filings each entity appears in, as company, insider or Form D issuer."""
+    """How many filings each entity appears in, in any part: company, insider, issuer or seller."""
     counts: dict[int, int] = defaultdict(int)
     for cik, n in conn.execute("SELECT issuer_cik, COUNT(*) FROM filing GROUP BY issuer_cik"):
         counts[cik] += n
@@ -778,18 +915,57 @@ def activity(conn: sqlite3.Connection) -> dict[int, int]:
         counts[cik] += n
     for cik, n in conn.execute("SELECT cik, COUNT(*) FROM formd_issuer GROUP BY cik"):
         counts[cik] += n
+    for side in ("issuer_cik", "seller_cik"):
+        for cik, n in conn.execute(f"SELECT {side}, COUNT(*) FROM form144_notice GROUP BY {side}"):
+            counts[cik] += n
     return counts
+
+
+def loaded_days(conn: sqlite3.Connection) -> set[str]:
+    return {row[0] for row in conn.execute("SELECT day FROM daily_log")}
+
+
+def next_day(conn: sqlite3.Connection) -> date | None:
+    """Where a top-up starts: after the newest quarter, or the first daily day without one.
+
+    Days already loaded are skipped by the caller, so a gap left by --since gets filled.
+    """
+    ends = []
+    for (quarter,) in conn.execute("SELECT quarter FROM load_log"):
+        if re.fullmatch(r"\d{4}q[1-4]", quarter):
+            year, month = int(quarter[:4]), int(quarter[-1]) * 3
+            ends.append(date(year + month // 12, month % 12 + 1, 1))
+    if ends:
+        return max(ends)
+    return min((date.fromisoformat(day) for day in loaded_days(conn)), default=None)
 
 
 def stats(conn: sqlite3.Connection) -> dict[str, Any]:
     kinds = dict(conn.execute("SELECT kind, COUNT(*) FROM entity GROUP BY kind").fetchall())
     first, last = conn.execute("SELECT MIN(filed), MAX(filed) FROM filing").fetchone()
 
+    days, first_day, last_day = conn.execute(
+        "SELECT COUNT(*), MIN(day), MAX(day) FROM daily_log"
+    ).fetchone()
+
     def count(table: str) -> int:
         return conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
 
     return {
         "quarters": [row[0] for row in conn.execute("SELECT quarter FROM load_log ORDER BY 1")],
+        "daily_days": days,
+        "daily_first": first_day,
+        "daily_last": last_day,
+        "partial_days": conn.execute(
+            """SELECT COUNT(DISTINCT filed) FROM filing
+                WHERE quarter NOT IN (SELECT quarter FROM load_log)
+                  AND filed NOT IN (SELECT day FROM daily_log)"""
+        ).fetchone()[0],
+        "skipped": count("skipped"),
+        "superseded": count("superseded"),
+        "undated_amendments": conn.execute(
+            "SELECT COUNT(*) FROM filing WHERE form LIKE '%/A' AND original_filed IS NULL"
+        ).fetchone()[0],
         "companies": kinds.get("company", 0),
         "people": kinds.get("person", 0),
         "organizations": kinds.get("organization", 0),

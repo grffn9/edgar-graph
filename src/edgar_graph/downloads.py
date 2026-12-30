@@ -14,7 +14,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from edgar_graph import events, formd, store
+from edgar_graph import events, form144, formd, store
 
 FOLDER = "downloads"
 MANIFEST = "index.json"  # what the site reads to know which files to link
@@ -36,12 +36,13 @@ ENTITY = Table(
     "One row per company, person or organization.",
     {
         "cik": "The SEC's ID for this filer (CIK). The only identity used.",
-        "name": "Name as filed.",
+        "name": "Name as filed. For someone seen only on Form 144, the name typed on the notice.",
         "display": "Readable name generated from the filed name. A heuristic.",
         "kind": "company, person or organization. For insiders, person or organization "
         "is guessed from the name. A Form D issuer that is a fund is an organization.",
         "ticker": "Trading symbol as typed in the filing, tidied. Blank when none was given.",
-        "name_seen": "Filing date the name was last seen (YYYY-MM-DD).",
+        "name_seen": "Filing date the name was last seen (YYYY-MM-DD). Blank when only a Form 144 "
+        "gives it.",
     },
 )
 FILING = Table(
@@ -54,7 +55,10 @@ FILING = Table(
         "period": "Period of report (YYYY-MM-DD).",
         "issuer_cik": "The company the filing is about. Matches entity.cik.",
         "plan_10b5_1": "Rule 10b5-1 plan checkbox: 1 yes, 0 no, blank not answered.",
-        "quarter": "The quarterly SEC data set the filing was loaded from.",
+        "original_filed": "On an amendment, the date the filing it amends was filed, as reported "
+        "(YYYY-MM-DD).",
+        "quarter": "The quarterly SEC data set the filing was loaded from. For a filing read from "
+        "the EDGAR daily index instead, the quarter it was filed in.",
     },
 )
 ROLE = Table(
@@ -75,7 +79,8 @@ TXN = Table(
     {
         "accession": "Matches filing.accession.",
         "derivative": "1 for a derivative such as an option or RSU, 0 for the stock itself.",
-        "seq": "The SEC data set's row number. Unique with accession and derivative.",
+        "seq": "The SEC data set's row number, or the row's place on the form when read from the "
+        "EDGAR daily index. Unique with accession and derivative.",
         "date": "Transaction date (YYYY-MM-DD).",
         "code": "SEC transaction code, such as P for a purchase or S for a sale.",
         "shares": "Number of shares or derivative units.",
@@ -99,6 +104,55 @@ LINK = Table(
         "last_filed": "Date of the latest loaded filing (YYYY-MM-DD).",
         "filings": "Number of loaded filings.",
     },
+)
+SUPERSEDED = Table(
+    "superseded",
+    "One row per transaction that a later amendment appears to restate. An automatic match, "
+    "which can be wrong.",
+    {
+        "accession": "The filing with the earlier version. Matches filing.accession.",
+        "derivative": "With accession and seq, matches one row of txn.",
+        "seq": "With accession and derivative, matches one row of txn.",
+        "by_accession": "The latest amendment that restates it. Matches filing.accession.",
+    },
+    optional=True,
+)
+AMENDED = Table(
+    "amended",
+    "One row per filing that a later amendment appears to amend, whether or not its transactions "
+    "were matched.",
+    {
+        "accession": "The amended filing. Matches filing.accession.",
+        "by_accession": "Its latest amendment. Matches filing.accession.",
+    },
+    optional=True,
+)
+FORM144_NOTICE = Table(
+    "form144_notice",
+    "One row per Form 144, a notice of a proposed sale, including amendments. Not a sale.",
+    {
+        "accession": "The SEC's accession number, which identifies the notice on sec.gov.",
+        "form": "Form type: 144, or 144/A for an amendment.",
+        "filed": "Date filed (YYYY-MM-DD).",
+        "issuer_cik": "The company whose stock may be sold. Matches entity.cik.",
+        "seller_cik": "The CIK the notice was filed under as seller. Matches entity.cik.",
+        "amends": "Accession number of the notice an amendment says it amends.",
+        "plan_dates": "Adoption dates of the Rule 10b5-1 plans it names (YYYY-MM-DD), separated by "
+        "spaces.",
+    },
+    optional=True,
+)
+FORM144_LINE = Table(
+    "form144_line",
+    "One row per class of stock on a Form 144. What the filer plans to sell, not what was sold.",
+    {
+        "accession": "Matches form144_notice.accession.",
+        "seq": "The row's place on the notice.",
+        "units": "Number of shares or units proposed for sale.",
+        "value": "The filer's estimate of their market value in US dollars.",
+        "sale_date": "Approximate date the filer plans to sell (YYYY-MM-DD).",
+    },
+    optional=True,
 )
 
 COMPANY_DETAIL = Table(
@@ -244,15 +298,20 @@ GLEIF_PARENT = Table(
 )
 
 # The allow list: add a Table here to publish it, remove it to stop. Left out on purpose are
-# filing.remarks, role.title, link.title, txn.security and auditor.name, which are free text
-# typed by filers and could hold anything; formd_person, which names people the SEC gives no ID
-# for, with notes typed by filers; and load_log and formd_load, which hold the names of local files.
+# filing.remarks, role.title, link.title, txn.security, auditor.name,
+# form144_notice.account and form144_line.security, which are free text typed by filers and could
+# hold anything;
+# formd_person, which names people the SEC gives no ID for, with notes typed by filers; load_log
+# and formd_load, which hold the names of local files; and daily_log, skipped, form144_day and
+# form144_skipped, which only track the daily top-up. The README sums up the days loaded.
 PUBLISHED: tuple[Table, ...] = (
     ENTITY,
     FILING,
     ROLE,
     TXN,
     LINK,
+    SUPERSEDED,
+    AMENDED,
     COMPANY_DETAIL,
     COMPANY_LISTING,
     FORMER_NAME,
@@ -261,6 +320,8 @@ PUBLISHED: tuple[Table, ...] = (
     AUDITOR,
     FORMD_FILING,
     FORMD_ISSUER,
+    FORM144_NOTICE,
+    FORM144_LINE,
     WIKIDATA_ITEM,
     GLEIF_PARENT,
 )
@@ -274,6 +335,21 @@ LIMITS = (
     "People and organizations are identified only by CIK, never matched by name.",
     "Street addresses, CUSIPs, remarks, footnotes, officer titles and security names are left out.",
     "Nothing here is investment advice.",
+)
+AMENDMENT_LIMITS = (
+    "The tables superseded and amended come from an automatic match and can be wrong. Leaving out "
+    "the transactions listed in superseded avoids most, not all, double counting of amendments.",
+)
+DAILY_LIMITS = (
+    "Filings newer than the last quarterly data set come from the EDGAR daily index. Days in "
+    "between may be missing, and filings that couldn't be read are left out.",
+)
+FORM_144_LIMITS = (
+    "A Form 144 is a plan to sell, not a sale. The shares may never be sold, and any sale an "
+    "insider made is in txn. The two are not matched, so don't add them together.",
+    "A 144/A is listed as well as the notice it amends, and a notice filed twice is listed twice.",
+    "Only the days read from the EDGAR daily index have Form 144 notices. The names of the "
+    "accounts the stock is sold for are left out.",
 )
 FORM_D_LIMITS = (
     "A Form D amendment is listed as well as the notice it amends. To count each fundraise once, "
@@ -369,6 +445,7 @@ def write_downloads(
         tables = tuple(t for t in tables if not t.optional or _has_rows(conn, t))
         stats = store.stats(conn)
         form_d = formd.stats(conn) if FORMD_FILING in tables else {}
+        planned = form144.stats(conn) if FORM144_NOTICE in tables else {}
         with closing(sqlite3.connect(database)) as target:
             rows = {
                 t.name: _copy(conn, target, t, out_dir / f"{stem}-{t.name}.csv") for t in tables
@@ -377,12 +454,16 @@ def write_downloads(
     finally:
         conn.rollback()
 
+    topped_up = bool(stats["daily_days"] or stats["partial_days"])
     details = COMPANY_DETAIL in tables
     has_events = COMPANY_EVENT in tables
     has_figures = FINANCIAL in tables
     has_auditors = AUDITOR in tables
     limits = [
         *LIMITS,
+        *(AMENDMENT_LIMITS if SUPERSEDED in tables or AMENDED in tables else ()),
+        *(DAILY_LIMITS if topped_up else ()),
+        *(FORM_144_LIMITS if planned else ()),
         *(FORM_D_LIMITS if form_d else ()),
         *(DETAIL_LIMITS if details else ()),
         *(EVENT_LIMITS if has_events else ()),
@@ -391,6 +472,10 @@ def write_downloads(
         *(OUTSIDE_LIMITS if WIKIDATA_ITEM in tables else ()),
     ]
     sources = ["SEC insider transactions data sets (Forms 3, 4 and 5)"]
+    if topped_up:
+        sources.append("SEC EDGAR daily index and the filings it lists (Forms 3, 4 and 5)")
+    if planned:
+        sources.append("SEC EDGAR daily index and the notices it lists (Form 144)")
     if form_d:
         sources.append("SEC Form D data sets")
     if details:
@@ -410,6 +495,9 @@ def write_downloads(
         "quarters": stats["quarters"],
         "first_filed": stats["first_filed"],
         "last_filed": stats["last_filed"],
+        **{key: stats[key] for key in ("daily_days", "daily_first", "daily_last")},
+        **{key: stats[key] for key in ("partial_days", "skipped")},
+        "form144": planned or None,
         "form_d": {key: form_d[key] for key in ("quarters", "first_filed", "last_filed")}
         if form_d
         else None,
@@ -477,19 +565,36 @@ def _file(path: Path) -> dict[str, Any]:
     return {"name": path.name, "bytes": path.stat().st_size}
 
 
-def _period(loaded: dict[str, Any]) -> str:
-    quarters = ", ".join(loaded["quarters"])
-    return f"{quarters}, filed {loaded['first_filed']} to {loaded['last_filed']}"
+def _days(count: int, first: str | None = None, last: str | None = None) -> str:
+    text = f"{count:,} filing day{'' if count == 1 else 's'}"
+    if first == last:
+        return f"{text} ({first})" if first else text
+    return f"{text} from {first} to {last}"
+
+
+def period(loaded: dict[str, Any]) -> str:
+    """The quarters loaded, any days on top of them, and the filing dates they span."""
+    parts = [", ".join(loaded["quarters"])] if loaded["quarters"] else []
+    if loaded.get("daily_days"):
+        parts.append(_days(loaded["daily_days"], loaded["daily_first"], loaded["daily_last"]))
+    if loaded.get("partial_days"):
+        parts.append(f"part of {_days(loaded['partial_days'])}")
+    return f"{' plus '.join(parts)}, filed {loaded['first_filed']} to {loaded['last_filed']}"
 
 
 def _readme(about: dict[str, Any], tables: tuple[Table, ...], rows: dict[str, int]) -> str:
-    form_d = about["form_d"]
+    form_d, planned = about["form_d"], about["form144"]
     lines = [
         "EDGAR Graph open data",
         "",
         f"Built:         {about['generated']}",
-        f"Loaded period: {_period(about)}",
-        *([f"Form D period: {_period(form_d)}"] if form_d else []),
+        f"Loaded period: {period(about)}",
+        *([f"Form D period: {period(form_d)}"] if form_d else []),
+        *(
+            [f"Form 144 days: {_days(planned['days'], planned['first'], planned['last'])}"]
+            if planned
+            else []
+        ),
         f"Source:        {about['sources'][0]}",
         *(f"               {source}" for source in about["sources"][1:]),
         f"License:       {about['license']}",

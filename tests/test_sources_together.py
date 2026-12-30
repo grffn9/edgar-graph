@@ -133,13 +133,16 @@ def test_nothing_describes_an_entity_that_left_the_graph(graph):
     }
     assert all(graph.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0] for t in tables)
     with graph:
-        for table in ("txn", "role", "filing", "formd_person", "formd_issuer", "formd_filing"):
+        for table in (
+            *("txn", "role", "filing", "formd_person", "formd_issuer", "formd_filing"),
+            *("form144_line", "form144_notice"),
+        ):
             graph.execute(f"DELETE FROM {table}")
-        store.rebuild_links(graph)
+        store.rebuild_derived(graph)
         store.delete_orphans(graph)
     names = [r[0] for r in graph.execute("SELECT name FROM sqlite_master WHERE type = 'table'")]
     left = {t for t in names if graph.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]}
-    assert left <= {"load_log", "formd_load", "outside_load"}
+    assert left <= {"load_log", "formd_load", "outside_load", "form144_day"}
 
 
 def test_companies_refuses_the_company_facts_file(capsys, graph, db_path, tmp_path):

@@ -104,6 +104,23 @@
     window.scrollTo(0, 0);
   }
 
+  // Which filings the site covers, including days added from the EDGAR daily index.
+  function coverage(meta) {
+    const parts = [];
+    if (meta.quarters.length) parts.push(`SEC insider data sets ${meta.quarters.join(", ")}`);
+    if (meta.daily_days) {
+      parts.push(
+        `${plural(meta.daily_days, "daily filing index", "daily filing indexes")} ` +
+          `dated ${meta.daily_first} to ${meta.daily_last} (days in between may be missing)`,
+      );
+    }
+    if (meta.partial_days) parts.push(`part of ${plural(meta.partial_days, "more filing day")}`);
+    if (meta.skipped) {
+      parts.push(`${plural(meta.skipped, "filing")} could not be read and ${meta.skipped === 1 ? "is" : "are"} not shown`);
+    }
+    return parts.join("; ");
+  }
+
   // Points the page head at the entity's RSS feed, so browsers and readers can find it.
   function setFeedLink(path, title) {
     document.head.querySelector('link[rel="alternate"][type="application/rss+xml"]')?.remove();
@@ -119,10 +136,22 @@
   //     Use the date a row was FILED, never the trade, event or period date.
   //   - Count and total the filtered rows. A stored total (such as tx_total) includes later filings.
   //   - Put currentTag() beside a fact with no filing date (when asOf is set), or leave it out.
+  //   - Pass rows that a later amendment can mark through unmarked(). The mark itself is a later fact.
   //   - If the page holds only the latest rows of a longer list, say so: the older ones it lacks
   //     may be the ones the chosen date needs.
   function filedBy(rows, filed = (row) => row.filed) {
     return asOf ? rows.filter((row) => filed(row) && filed(row) <= asOf) : rows;
+  }
+
+  // Takes off marks made by an amendment filed after `asOf` (see trade_json in export.py and _json
+  // in form144.py). Only the latest amendment is in the file, so a mark an earlier one had already
+  // earned goes too. asOfNotice says so on every dated page, whether or not that happened here.
+  function unmarked(row) {
+    const later = (filed) => asOf && !(filed <= asOf);
+    const out = { ...row };
+    if (out.by && later(out.by_filed)) for (const key of ["by", "by_filed", "by_url"]) delete out[key];
+    if (out.am && later(out.am_filed)) for (const key of ["am", "am_filed", "am_url"]) delete out[key];
+    return out;
   }
 
   function currentTag() {
@@ -142,12 +171,15 @@
       .map((l) => ({ ...l, later: l.last > asOf }))
       .sort((p, q) => q.first.localeCompare(p.first)); // not by latest filing, which gives later ones away
     const drawn = links.slice(0, 20);
+    const tx = filedBy(e.tx).map(unmarked);
     return {
       ...e,
       links,
-      tx: filedBy(e.tx),
+      tx,
+      tx_restated: tx.filter((t) => t.by).length,
       events: e.events && filedBy(e.events),
       financials: e.financials && filedBy(e.financials),
+      notices: e.notices && filedBy(e.notices).map(unmarked),
       auditors: e.auditors && filedBy(e.auditors),
       feed: null, // lists only the newest filings
       graph: {
@@ -161,6 +193,8 @@
     };
   }
 
+  const restatedWords = (n) => (n ? `, including ${fmtCount.format(n)} that a later amendment appears to restate` : "");
+
   function summaryAsOf(e, cutOff, insiders, insiderOf, meta) {
     if (asOf < meta.first_filed) {
       return `The loaded insider filings start on ${meta.first_filed}, after ${asOf}, so this site can't say what insiders had reported by then.`;
@@ -169,8 +203,9 @@
     if (!e.links.length) parts.push(`No insider relationship had been reported by ${asOf} in the loaded filings.`);
     if (insiders.length) parts.push(`${plural(insiders.length, "insider")} had reported on this company by ${asOf}.`);
     if (insiderOf.length) parts.push(`Had reported as an insider at ${plural(insiderOf.length, "company", "companies")} by ${asOf}.`);
-    if (!cutOff) parts.push(`${plural(e.tx.length, "transaction")} reported by then.`);
-    else if (e.tx.length) parts.push(`At least ${plural(e.tx.length, "transaction")} reported by then.`);
+    const restated = restatedWords(e.tx_restated);
+    if (!cutOff) parts.push(`${plural(e.tx.length, "transaction")} reported by then${restated}.`);
+    else if (e.tx.length) parts.push(`At least ${plural(e.tx.length, "transaction")} reported by then${restated}.`);
     return parts.join(" ");
   }
 
@@ -180,14 +215,19 @@
       { class: "asof-notice", role: "status" },
       el("strong", {}, `As of ${asOf}. `),
       "Only filings made on or before that date count, whatever the trade or event dates. Names, tickers and the " +
-        "company or person label are the current ones. ",
-      meta.first_filed ? `The loaded insider filings run from ${meta.first_filed} to ${meta.last_filed}. ` : null,
+        "company or person label are the current ones. A row is marked as amended or replaced only if the latest " +
+        "amendment of it had been filed by then. ",
+      meta.first_filed
+        ? `The loaded insider filings run from ${meta.first_filed} to ${meta.last_filed}` +
+          `${meta.daily_days ? ", and days in between may be missing" : ""}. `
+        : null,
       el("a", { href: href(cik, null) }, "Show the latest"),
     );
   }
 
   function asOfForm(cik, meta) {
-    const days = [meta, meta.formd || {}, meta.events || {}, meta.financials || {}, meta.auditors || {}];
+    const planned = { first_filed: meta.form144?.first, last_filed: meta.form144?.last };
+    const days = [meta, meta.formd || {}, meta.events || {}, meta.financials || {}, meta.auditors || {}, planned];
     const min = days.map((m) => m.first_filed).filter(Boolean).sort()[0];
     const max = days.map((m) => m.last_filed).filter(Boolean).sort().at(-1);
     const field = el("input", { type: "date", id: "asof", required: true, value: asOf, min, max });
@@ -275,6 +315,36 @@
       tag("10b5-1 plan", "The filer ticked the box saying this was made under a pre-arranged Rule 10b5-1 trading plan.");
     }
     if (t.form.endsWith("/A")) tag("amended", "From an amended filing that corrects an earlier one.");
+    const amendmentTag = (text, url, accession, title) =>
+      tags.push(
+        el(
+          "a",
+          {
+            class: "tag",
+            href: url,
+            target: "_blank",
+            rel: "noopener",
+            title: `${title} Opens the amendment on sec.gov.`,
+            "aria-label": `${text}: see later amendment ${accession} on sec.gov`,
+          },
+          text,
+        ),
+      );
+    if (t.by) {
+      amendmentTag(
+        "possibly restated",
+        t.by_url,
+        t.by,
+        `A later amendment (${t.by}) lists a trade that looks like this one, repeated or corrected. It may replace this row.`,
+      );
+    } else if (t.am) {
+      amendmentTag(
+        "filing amended",
+        t.am_url,
+        t.am,
+        `A later amendment (${t.am}) appears to amend this filing, but no trade in it was matched to this row, which may still be valid.`,
+      );
+    }
     if (t.deriv) tag("derivative", `A derivative security: ${t.security || "an option, warrant or similar"}.`);
     if (t.own === "I") tag("indirect", "Held indirectly, for example through a trust, family member or fund.");
     if (t.odd) {
@@ -340,10 +410,83 @@
           trades.map((t) =>
             items && t.items
               ? eventRow(t, items, cols.length)
-              : el("tr", {}, cols.map(([, render, cls]) => el("td", { class: cls }, render(t)))),
+              : el("tr", { class: t.by ? "restated" : null }, cols.map(([, render, cls]) => el("td", { class: cls }, render(t)))),
           ),
         ),
       ),
+    );
+  }
+
+  // ---------- proposed sales (Form 144) ----------
+
+  function noticeNotes(n) {
+    const tag = (text, title, url) =>
+      url
+        ? el("a", { class: "tag", href: url, target: "_blank", rel: "noopener", title: `${title} Opens it on sec.gov.` }, text)
+        : el("span", { class: "tag", title }, text);
+    return [
+      n.by ? tag("replaced by amendment", `The later amendment ${n.by} names this notice as the one it amends.`, n.by_url) : null,
+      n.repeats ? tag("repeat", `Says exactly the same as the earlier notice ${n.repeats}.`, n.repeats_url) : null,
+      n.form.endsWith("/A") ? tag("amendment", "An amended notice.") : null,
+      n.plans.length
+        ? tag("10b5-1 plan", `Names a Rule 10b5-1 trading plan adopted ${n.plans.join(", ")}.`)
+        : null,
+      n.account ? el("span", { class: "muted small" }, ` For the account of ${n.account}`) : null,
+    ];
+  }
+
+  // As in transactionSection, `held` is the file as it is and `e` what the page may show of it.
+  function noticeSection(e, held) {
+    if (!held.notices) return null;
+    const asSeller = e.notices.some((n) => n.seller[0] === e.cik);
+    const asIssuer = e.notices.some((n) => n.issuer[0] === e.cik);
+    const cols = [
+      ["Filed", (n) => n.filed],
+      ...(asSeller ? [["Company", (n) => entityLink(n.issuer)]] : []),
+      ...(asIssuer ? [["Seller", (n) => entityLink(n.seller)]] : []),
+      ["Security", (n, line) => line.security || "—"],
+      ["Shares proposed", (n, line) => shares(line.units), "num"],
+      ["Estimated value", (n, line) => money(line.value), "num"],
+      ["Planned date", (n, line) => line.date || "—"],
+      ["Notes", noticeNotes],
+      ["Source", (n) => external(n.url, `Form ${n.form}`, `SEC filing ${n.acc}`), "src"],
+    ];
+    const partial = held.notices_total > held.notices.length;
+    const cut = !partial
+      ? ""
+      : asOf
+        ? ` This page holds only the latest ${plural(held.notices.length, "notice")}. Older ones filed by ${asOf} are not listed.`
+        : ` The latest ${fmtCount.format(held.notices.length)} of ${plural(held.notices_total, "notice")}.`;
+    return section(
+      "Proposed sales",
+      "Form 144 notices that a holder plans to sell. A notice is not a sale: the shares may never be sold, and the " +
+        "filer doesn't have to say so. Shares, value and date are the filer's plan. Any sale an insider made is under Transactions, " +
+        "and the two are not matched, so don't add them together." +
+        cut,
+      e.notices.length
+        ? el(
+            "div",
+            { class: "table-wrap" },
+            el(
+              "table",
+              {},
+              el("thead", {}, el("tr", {}, cols.map(([title, , cls]) => el("th", { scope: "col", class: cls }, title)))),
+              el(
+                "tbody",
+                {},
+                e.notices.flatMap((n) =>
+                  n.lines.map((line) =>
+                    el(
+                      "tr",
+                      { class: n.by || n.repeats ? "restated" : null },
+                      cols.map(([, render, cls]) => el("td", { class: cls }, render(n, line))),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          )
+        : el("p", { class: "muted" }, `None of the notices on this page had been filed by ${asOf}.`),
     );
   }
 
@@ -388,7 +531,7 @@
           { class: "lede" },
           "Every director, officer and 10% owner of a US public company must report their trades in its stock " +
             `to the SEC. This site links ${fmtCount.format(meta.filings)} of those filings (Forms 3, 4 and 5, ` +
-            `filed ${meta.first_filed} to ${meta.last_filed}) into one map of companies and the people and ` +
+            `with filing dates from ${meta.first_filed} to ${meta.last_filed}; not every day in between is necessarily loaded) into one map of companies and the people and ` +
             "funds behind them. Every row links to the original filing on sec.gov.",
         ),
         el(
@@ -397,7 +540,12 @@
           stat(meta.companies, "companies"),
           stat(meta.people, "people"),
           stat(meta.organizations, "funds and other organizations"),
-          stat(meta.transactions, "transactions"),
+          stat(
+            meta.transactions,
+            meta.superseded
+              ? `transaction rows as filed, including ${fmtCount.format(meta.superseded)} that a later amendment appears to restate`
+              : "transaction rows as filed",
+          ),
         ),
       ),
       section(
@@ -444,7 +592,7 @@
       const roles = [...new Set(insiderOf.flatMap((l) => l.roles))].map((r) => r.toLowerCase());
       parts.push(`Reported as ${listWords(roles) || "an insider"} at ${plural(insiderOf.length, "company", "companies")}.`);
     }
-    parts.push(`${plural(e.tx_total, "transaction")} reported.`);
+    parts.push(`${plural(e.tx_total, "transaction row")} reported${restatedWords(e.tx_restated)}.`);
     return parts.join(" ");
   }
 
@@ -574,6 +722,7 @@
         : null,
       offeringSection(e),
       transactionSection(e, held, cols, meta),
+      noticeSection(e, held),
     );
   }
 
@@ -954,7 +1103,7 @@
     const size = (bytes) => (bytes < 1e6 ? `${Math.ceil(bytes / 1e3)} KB` : `${(bytes / 1e6).toFixed(1)} MB`);
     const file = ({ name, bytes }, text) =>
       el("a", { href: `downloads/${encodeURIComponent(name)}`, download: true }, `${text} (${size(bytes)})`);
-    const period = (p) => `${p.quarters.join(", ")}, filed ${p.first_filed} to ${p.last_filed}`;
+    const period = (p) => `filed ${p.first_filed} to ${p.last_filed}`;
     return el(
       "section",
       { id: "downloads" },
@@ -962,8 +1111,9 @@
       el(
         "p",
         {},
-        `Built ${d.generated.slice(0, 10)}. Insider filings: ${period(d)}. ` +
-          `${d.form_d ? `Form D notices: ${period(d.form_d)}. ` : ""}${d.license}`,
+        `Built ${d.generated.slice(0, 10)}. Insider filings: ${coverage(d)}; ${period(d)}. ` +
+          `${d.form144 ? `Form 144 notices: from ${plural(d.form144.days, "filing day")}. ` : ""}` +
+          `${d.form_d ? `Form D notices: ${d.form_d.quarters.join(", ")}, ${period(d.form_d)}. ` : ""}${d.license}`,
       ),
       el(
         "ul",
@@ -994,6 +1144,7 @@
     const li = (...parts) => el("li", {}, ...parts);
     const added = [
       meta.formd?.quarters && "the private fundraises that companies and funds report on Form D",
+      meta.form144?.notices && "notices of proposed sales by large holders and insiders (Form 144)",
       meta.events?.items && "certain events that companies report on Form 8-K",
       meta.financials?.figures && "a few figures from companies' annual reports",
       meta.auditors?.reports && "the audit firms that annual reports name",
@@ -1022,9 +1173,20 @@
             "https://www.sec.gov/data-research/sec-markets-data/insider-transactions-data-sets",
             "insider transactions data sets",
           ),
-          `, which hold every Form 3, 4 and 5 as filed. Loaded here: ${meta.quarters.join(", ")} (filed ` +
-            `${meta.first_filed} to ${meta.last_filed}). Each transaction links to its filing on sec.gov.`,
+          `, which hold each quarter's Forms 3, 4 and 5, and the EDGAR daily index for newer filings. ` +
+            `Loaded here: ${coverage(meta)} (filed ${meta.first_filed} to ${meta.last_filed}). Each transaction links to its filing on sec.gov.`,
         ),
+        meta.form144?.notices
+          ? el(
+              "p",
+              {},
+              `Also ${plural(meta.form144.notices, "notice")} of proposed sales (Form 144) from ` +
+                `${plural(meta.form144.days, "filing day")}. ` +
+                (meta.form144.skipped ? `${plural(meta.form144.skipped, "more notice")} could not be read. ` : "") +
+                "They say what a holder plans to sell, not what was sold. They are listed apart from " +
+                "transactions, never matched to them, and don't make anyone an insider or connect companies here.",
+            )
+          : null,
         meta.formd?.quarters
           ? el(
               "p",
@@ -1118,7 +1280,7 @@
           li("Value is shares times the reported price. Filers often report a weighted average across several trades."),
           li(
             "Each company, person and fund page can show what had been filed by a date you pick. It goes by filing " +
-              "date, so a trade, a company event, an annual figure or an amendment appears only once it was public. The home page always shows the latest.",
+              "date, so a trade, a proposed sale, a company event, an annual figure or an amendment appears only once it was public. The home page always shows the latest.",
           ),
           li("A line on a connections map means the filer reported as an insider of that company in at least one loaded filing."),
         ),
@@ -1148,7 +1310,7 @@
             "People and organizations are identified only by their SEC ID (CIK), never by matching names. Readable " +
               "names such as “Timothy D Cook” are generated from the filed name (“COOK TIMOTHY D”), which each page also shows.",
           ),
-          li("Amended filings are marked “amended” and listed as well as the filing they correct, so an entity page can show both versions of a trade. The largest-trade lists use the amended figures and drop the version they replace."),
+          li("Amended filings are marked “amended” and listed as well as the filing they correct. An amendment is matched to the filing it corrects by company, filer, form and the original filing date it names. When it repeats one of that filing’s trades, or lists it with a correction, the earlier row is greyed and marked “possibly restated”, and the largest-trade lists leave it out. This is an automatic match and can be wrong. When it is unclear which row was corrected, or whether a trade was added, both rows stay and the earlier one is marked “filing amended”. If the original filing can’t be identified, both may show unmarked."),
           li(
             "Prices are typed by hand, and a total typed into the price box can turn a small sale into a billion-dollar " +
               "one. The largest-trade lists only include trades priced within 3× of the median price at least three " +
@@ -1161,7 +1323,7 @@
           meta.events?.items
             ? li("Company events and transactions are listed together by date only. This site doesn't know of, or suggest, any connection between an event and a trade near it.")
             : null,
-          li("Insider filings cover only the loaded quarters. Someone who filed nothing in that period doesn't appear."),
+          li("Insider filings cover only the loaded quarters and days, and there can be gaps between them. A filing that couldn't be read is left out. Someone missing here may still have filed with the SEC."),
           li("The SEC's files include street addresses, and some include phone numbers. This site never stores or shows them."),
           li("Nothing here is investment advice."),
         ),
@@ -1365,7 +1527,7 @@
       codes = await getJSON("data/codes.json");
       const meta = await getJSON("data/meta.json");
       document.getElementById("meta-line").textContent =
-        `Data: SEC insider data sets ${meta.quarters.join(", ")}; built ${meta.generated.slice(0, 10)}.`;
+        `Data: ${coverage(meta)}; built ${meta.generated.slice(0, 10)}.`;
     } catch (err) {
       console.error(err);
     }

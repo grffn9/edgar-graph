@@ -200,6 +200,10 @@ def _trade_line(trade: store.Trade, check: store.PriceCheck) -> str:
         text += ", 10b5-1 plan"
     if check.status(trade) == "unusual":
         text += ", unusual price, check the filing"
+    if trade.superseded_by:
+        text += ", possibly restated by a later amendment"
+    elif trade.filing_amended_by:
+        text += ", filing later amended"
     return text
 
 

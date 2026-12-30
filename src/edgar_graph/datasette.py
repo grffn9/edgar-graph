@@ -1,8 +1,9 @@
 """Prepare a folder for Datasette (https://datasette.io), which lets people query the data online.
 
 It starts from the SQLite file that `edgar-graph downloads` wrote, never from the graph itself.
-Remarks, officer titles and the people named on Form D notices aren't in that file, so there is
-nothing to hide. Datasette isn't a dependency: this only writes the two files it reads.
+Remarks, officer titles, the people named on Form D notices and the account names on Form 144
+notices aren't in that file, so there is nothing to hide. Datasette isn't a dependency: this only
+writes the two files it reads.
 """
 
 import json
@@ -14,7 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from edgar_graph.downloads import FOLDER, MANIFEST, PUBLISHED, DownloadError
+from edgar_graph.downloads import FOLDER, MANIFEST, PUBLISHED, DownloadError, period
 
 DATABASE = "edgar-graph"  # a name without a date, so links to a query survive an update
 METADATA = "metadata.json"
@@ -281,10 +282,9 @@ def _check(conn: sqlite3.Connection, source: Path) -> set[str]:
 
 def metadata(manifest: dict[str, Any], tables: set[str]) -> dict[str, Any]:
     """Datasette's metadata: what the data is, each table and column, and the example queries."""
-    period = f"{manifest['first_filed']} to {manifest['last_filed']}"
     return {
         "title": "EDGAR Graph",
-        "description": f"Insider filings (SEC Forms 3, 4 and 5) filed {period}. "
+        "description": f"Insider filings (SEC Forms 3, 4 and 5): {period(manifest)}. "
         + " ".join(manifest["limits"]),
         "source": "; ".join(manifest["sources"]),
         "source_url": SOURCE_URL,

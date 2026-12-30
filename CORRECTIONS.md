@@ -17,12 +17,12 @@ Anything this project does to a filing:
 
 ## What needs an amended SEC filing
 
-What the filing itself says. This site shows facts as filed, so if a filing has the wrong price, date or role, only the person or company that filed it can correct it, by filing an amendment (Form 3/A, 4/A, 5/A or D/A) with the SEC. The amendment appears here once a data release that includes it is loaded.
+What the filing itself says. This site shows facts as filed, so if a filing has the wrong price, date or role, only the person or company that filed it can correct it, by filing an amendment (Form 3/A, 4/A, 5/A or D/A) with the SEC. The amendment appears here once the day or quarter that includes it is loaded.
 
 Related cases:
 
 - People and companies are identified by their SEC ID (CIK). Someone who files under two CIKs has two pages, and they are not merged by name.
-- The data comes from the SEC's bulk data sets. If a data set differs from the filing on sec.gov, report it here anyway; the cause may be on the SEC's side.
+- The data comes from the SEC's bulk data sets and, for newer filings, from the filings themselves. If a data set differs from the filing on sec.gov, report it here anyway; the cause may be on the SEC's side.
 - A company's industry, listed tickers and former names are the SEC's own record of it. The company corrects them with the SEC, and the change appears here once a newer copy of that record is loaded.
 - Facts marked "From outside the SEC" are Wikidata's or GLEIF's. Anyone can fix a Wikidata item on its own page, and a GLEIF record can be challenged with GLEIF. A CIK matched to the wrong item can be reported here too.
 

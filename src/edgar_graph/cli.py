@@ -9,7 +9,7 @@ import os
 import sqlite3
 import sys
 from collections.abc import Callable, Iterator
-from datetime import date
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 from edgar_graph import (
@@ -17,11 +17,13 @@ from edgar_graph import (
     auditors,
     codes,
     companies,
+    daily,
     datasette,
     downloads,
     events,
     export,
     financials,
+    form144,
     formd,
     load,
     outside,
@@ -33,6 +35,7 @@ from edgar_graph import (
 
 DEFAULT_RAW = Path("data/raw")
 ENV_FILE = Path(".env")
+MAX_DEFAULT_DAYS = 120  # further back, quarterly data sets are far kinder to sec.gov
 
 
 class CliError(Exception):
@@ -77,6 +80,14 @@ def build_parser() -> argparse.ArgumentParser:
     ingest.add_argument("--file", type=Path, help="load a data-set zip you already have")
     _add_download_options(ingest)
     ingest.set_defaults(handler=cmd_ingest)
+
+    update = sub.add_parser("update", help="add filings newer than the quarterly data sets")
+    update.add_argument("--since", type=date.fromisoformat, help="first day, e.g. 2026-10-01")
+    update.add_argument("--until", type=date.fromisoformat, help="last day (default: today)")
+    update.add_argument(
+        "--user-agent", help=f"your name and email; overrides ${sec.USER_AGENT_ENV}"
+    )
+    update.set_defaults(handler=cmd_update)
 
     ingest_d = sub.add_parser("ingest-formd", help="load quarterly Form D (private offering) data")
     ingest_d.add_argument("quarters", nargs="*", help="quarters such as 2026q3")
@@ -233,6 +244,56 @@ def cmd_ingest(args: argparse.Namespace) -> int:
         f"{stats['organizations']:,} funds and other organizations, "
         f"{stats['links']:,} insider links ({args.db})"
     )
+    return 0
+
+
+def cmd_update(args: argparse.Namespace) -> int:
+    until = args.until or datetime.now(UTC).date()
+    with _db(args.db, create=True) as conn:
+        earliest = until - timedelta(days=MAX_DEFAULT_DAYS)
+        since = args.since or form144.resume_day(conn, store.next_day(conn), earliest)
+        if since is None:
+            raise CliError("Nothing is loaded yet. Pass a first day, e.g. --since 2026-10-01")
+        if since > until:
+            print("Already up to date.")
+            return 0
+        if not args.since and (until - since).days > MAX_DEFAULT_DAYS:
+            raise CliError(
+                f"The loaded data ends before {since}. Load newer quarters first with "
+                "`edgar-graph ingest`, or pass --since to choose a first day"
+            )
+        client = sec.SecClient(sec.user_agent(args.user_agent))
+        quarters = set(store.stats(conn)["quarters"])
+        done = store.loaded_days(conn)
+        with_notices = form144.loaded_days(conn)
+        days = []
+        for day, url in daily.published_days(client, since, until):
+            forms: frozenset[str] = frozenset()
+            if day.isoformat() not in done and daily.quarter_of(day) not in quarters:
+                forms |= load.FORMS
+            if day.isoformat() not in with_notices:  # the quarterly data sets have no Form 144
+                forms |= form144.FORMS
+            if forms:
+                days.append((day, url, forms))
+        if not days:
+            print(f"No new daily indexes from {since} to {until}.")
+            return 0
+        try:
+            for day, url, forms in days:
+                print(f"Fetching {day} ...", flush=True)
+                result = daily.load_day(
+                    conn, client, day, url, _show_progress, rebuild=False, forms=forms
+                )
+                unread = f", {result.skipped:,} could not be read" if result.skipped else ""
+                print(
+                    f"Loaded {result.day}: {result.filings:,} filings, "
+                    f"{result.transactions:,} transactions, "
+                    f"{result.notices:,} notices of proposed sales{unread}"
+                )
+        finally:  # also when sec.gov or Ctrl+C stops the run; after a kill, store.connect does it
+            if store.is_stale(conn):
+                print("Updating links and amendment matches ...", flush=True)
+                store.refresh_derived(conn)
     return 0
 
 
@@ -401,6 +462,7 @@ def _sec_file(args: argparse.Namespace, url: str) -> Path:
 def cmd_stats(args: argparse.Namespace) -> int:
     with _db(args.db) as conn:
         stats = store.stats(conn)
+        planned = form144.stats(conn)
         form_d = formd.stats(conn)
         reported = events.stats(conn)
         annual = financials.stats(conn)
@@ -430,19 +492,41 @@ def cmd_stats(args: argparse.Namespace) -> int:
     if from_outside:
         loaded = (f"{source} {day}" for source, day in from_outside.items())
         print(f"Outside data:  loaded from {', '.join(loaded)}")
-    if not stats["filings"] and not form_d:
+    if planned["days"] or planned["notices"]:
+        print(
+            f"Proposed:      {planned['notices']:,} notices of proposed sales (Form 144) from "
+            f"{planned['days']:,} filing days, {planned['skipped']:,} not readable"
+        )
+    if not stats["filings"] and not form_d and not planned["notices"]:
         print("Nothing loaded yet. Run: edgar-graph ingest 2026q3")
         return 0
     if not stats["filings"]:
         print("No insider filings loaded yet. Run: edgar-graph ingest 2026q3")
         return 0
-    print(f"Quarters:      {', '.join(stats['quarters'])}")
+    print(f"Quarters:      {', '.join(stats['quarters']) or 'none'}")
+    if stats["daily_days"]:
+        print(
+            f"Daily top-up:  {stats['daily_days']:,} filing days between {stats['daily_first']} "
+            f"and {stats['daily_last']}, gaps possible"
+        )
+    if stats["partial_days"]:
+        print(f"Unfinished:    {stats['partial_days']:,} filing days, run update again")
+    if stats["skipped"]:
+        print(f"Not readable:  {stats['skipped']:,} filings, not included")
     print(f"Filings:       {stats['filings']:,} ({stats['first_filed']} to {stats['last_filed']})")
     print(f"Companies:     {stats['companies']:,}")
     print(f"People:        {stats['people']:,}")
     print(f"Organizations: {stats['organizations']:,}")
     print(f"Insider links: {stats['links']:,}")
-    print(f"Transactions:  {stats['transactions']:,}")
+    print(
+        f"Transactions:  {stats['transactions']:,} as filed, "
+        f"{stats['superseded']:,} matched to a later amendment"
+    )
+    if stats["undated_amendments"]:
+        print(
+            f"Undated:       {stats['undated_amendments']:,} amendments without the original's "
+            "filing date, matched by a narrower rule; reload their quarters to add it"
+        )
     return 0
 
 
@@ -494,6 +578,7 @@ def cmd_show(args: argparse.Namespace) -> int:
                 f'Try: edgar-graph search "{args.entity}"'
             )
         first, last = conn.execute("SELECT MIN(filed), MAX(filed) FROM filing").fetchone()
+        topped_up = bool(store.loaded_days(conn))
         has_figures = bool(financials.of(conn, entity.cik))
         if day:
             store.limit_to(conn, day)
@@ -501,6 +586,7 @@ def cmd_show(args: argparse.Namespace) -> int:
         hood = store.neighborhood(conn, entity, links)
         trades, total = store.transactions(conn, entity.cik, limit=args.limit)
         check = store.PriceCheck(conn)
+        planned, planned_total = form144.notices(conn, entity.cik, args.limit)
         offerings = formd.describe(conn, entity.cik)
         reported = events.describe(conn, entity.cik, args.limit)
         profile = companies.profile(conn, entity)
@@ -517,6 +603,7 @@ def cmd_show(args: argparse.Namespace) -> int:
             f"As of {day}: only filings made by then. Names, tickers, company details and facts "
             "from outside the SEC are the current ones.\n"
             f"Loaded insider filings run from {first} to {last}."
+            + (" Days in between may be missing." if topped_up else "")
         )
         if has_figures:
             print("Annual figures given again in a report filed after that are left out.")
@@ -562,6 +649,11 @@ def cmd_show(args: argparse.Namespace) -> int:
             for note, on in (
                 ("10b5-1 plan", trade.plan_10b5_1 == 1),
                 ("amended", trade.amended),
+                (f"possibly restated by {trade.superseded_by}", trade.superseded_by is not None),
+                (
+                    f"filing later amended by {trade.filing_amended_by}, this trade not matched",
+                    trade.filing_amended_by is not None and trade.superseded_by is None,
+                ),
                 (f"derivative: {trade.security}", trade.derivative),
                 ("unusual price, check the filing", check.status(trade) == "unusual"),
                 ("dated after the filing, check it", trade.misdated),
@@ -573,9 +665,39 @@ def cmd_show(args: argparse.Namespace) -> int:
             f"{_cut(codes.label(trade.code), 22):<22}  {amount:>26}  {_money(trade.value):>8}  "
             f"{trade.accession}  {', '.join(notes)}".rstrip()
         )
+    _print_notices(entity, planned, planned_total)
     for line in (*reported, *offerings):
         print(line)
     return 0
+
+
+def _print_notices(entity: store.Entity, notices: list[form144.Notice], total: int) -> None:
+    if not notices:
+        return
+    print(
+        f"\nProposed sales, not completed sales "
+        f"(Form 144, {len(notices)} most recent of {total:,} notices)"
+    )
+    for notice in notices:
+        other = notice.seller if notice.issuer.cik == entity.cik else notice.issuer
+        notes = [
+            note
+            for note, on in (
+                (f"for the account of {notice.account}", notice.account),
+                (f"10b5-1 plan adopted {', '.join(notice.plan_dates)}", notice.plan_dates),
+                ("amendment", notice.form == "144/A"),
+                (f"replaced by {notice.replaced_by}", notice.replaced_by),
+                (f"repeats {notice.repeats}", notice.repeats),
+            )
+            if on
+        ]
+        for line in notice.lines:
+            print(
+                f"  filed {notice.filed}  {_cut(other.label(), 30):<30}  "
+                f"{_shares(line.units):>12} {_cut(line.security or '?', 24):<24}  "
+                f"est. {_money(line.value) or '?':>8}  planned {line.sale_date or '?':<10}  "
+                f"{notice.accession}  {', '.join(notes)}".rstrip()
+            )
 
 
 def cmd_export(args: argparse.Namespace) -> int:
@@ -647,6 +769,10 @@ def _db(path: Path, create: bool = False, need_data: bool = False) -> Iterator[s
         yield conn
     finally:
         conn.close()
+
+
+def _show_progress(done: int, total: int) -> None:
+    print(f"  {done:,} of {total:,}", flush=True)
 
 
 def _print_profile(profile: companies.Profile) -> None:

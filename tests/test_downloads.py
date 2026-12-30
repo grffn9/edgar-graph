@@ -7,12 +7,29 @@ import pytest
 from conftest import SECRET_ADDRESS
 from test_auditors import notes_file
 from test_companies import write_submissions
+from test_daily import DAY, HEADER, INDEX, INDEX_2, fake_day
+from test_daily import accession as daily_acc
+from test_daily import submission as form_4
+from test_daily import trade as traded
 from test_events import event_file
 from test_financials import MEMBERS as FACTS
+from test_form144 import day_of
+from test_form144 import notice as planned_sale
 from test_formd import SECRETS, STARTUP, acc, notice, write
 from test_outside import write_gleif, write_wikidata
 
-from edgar_graph import auditors, companies, downloads, events, financials, formd, outside
+from edgar_graph import (
+    auditors,
+    companies,
+    daily,
+    datasette,
+    downloads,
+    events,
+    financials,
+    form144,
+    formd,
+    outside,
+)
 from edgar_graph.cli import main
 
 
@@ -31,6 +48,8 @@ def full(db, tmp_path):
     auditors.load_auditors(db, notes_file(tmp_path / "2026q1_notes.zip"))
     outside.load_wikidata(db, write_wikidata(tmp_path / "wikidata.json"))
     outside.load_gleif(db, write_gleif(tmp_path / "gleif.zip"))
+    client, _, _ = day_of({1: planned_sale(account="PRIVATE ACCOUNT")})
+    daily.load_day(db, client, DAY, INDEX, forms=form144.FORMS)
     return db
 
 
@@ -134,9 +153,11 @@ def test_readme_and_manifest_state_columns_period_limits_and_license(full, tmp_p
     assert "No license stated yet" in readme and info["license"] in readme
     assert info["form_d"]["quarters"] == ["2026q2"]
     assert "Form D period: 2026q2, filed 2026-08-05 to 2026-08-10" in readme
-    assert len(info["sources"]) == 8 and all(source in readme for source in info["sources"])
+    assert len(info["sources"]) == 9 and all(source in readme for source in info["sources"])
     for limit in (
         *downloads.LIMITS,
+        *downloads.AMENDMENT_LIMITS,
+        *downloads.FORM_144_LIMITS,
         *downloads.FORM_D_LIMITS,
         *downloads.DETAIL_LIMITS,
         *downloads.EVENT_LIMITS,
@@ -160,10 +181,14 @@ def test_optional_sources_are_not_mentioned_until_loaded(db, tmp_path):
         "role",
         "txn",
         "link",
+        "superseded",  # not a source of its own: the data set holds an amended sale
+        "amended",
     ]
-    assert info["form_d"] is None and len(info["sources"]) == 1
+    assert info["form_d"] is None and info["form144"] is None and len(info["sources"]) == 1
     readme = (tmp_path / "downloads" / info["readme"]["name"]).read_text(encoding="utf-8")
-    assert "Form D" not in readme.replace(downloads.ENTITY.columns["kind"], "")
+    for column in ("kind", "name", "name_seen"):
+        readme = readme.replace(downloads.ENTITY.columns[column], "")
+    assert "Form D" not in readme and "Form 144" not in readme and "filing day" not in readme
 
 
 def test_people_named_on_form_d_notices_are_never_published(full, tmp_path):
@@ -190,5 +215,42 @@ def test_rebuilding_replaces_todays_files_and_keeps_earlier_ones(db, tmp_path):
 def test_downloads_command(capsys, tmp_path, db_path):
     site = tmp_path / "site"
     assert main(["--db", str(db_path), "downloads", str(site)]) == 0
-    assert "Wrote 7 files" in capsys.readouterr().out
+    assert "Wrote 9 files" in capsys.readouterr().out
     assert manifest(site)["tables"][0]["name"] == "entity"
+
+
+def test_account_names_and_securities_on_form_144_are_never_published(full, tmp_path):
+    full.execute("UPDATE form144_line SET security = 'PRIVATE CLASS'")
+    full.commit()
+    downloads.write_downloads(full, tmp_path)
+    files = [path.read_bytes() for path in (tmp_path / "downloads").iterdir()]
+    assert any(daily_acc(1).encode() in data for data in files)
+    for private in ("PRIVATE ACCOUNT", "PRIVATE CLASS", "form144_skipped", "daily_log"):
+        assert not any(private.encode() in data for data in files), private
+
+
+def test_loaded_days_are_stated_as_well_as_quarters(db, tmp_path):
+    day_2 = DAY.replace(day=2)
+    client, answers, _ = fake_day({1: form_4(), 2: "no XML here"})
+    daily.load_day(db, client, DAY, INDEX)
+    downloads.write_downloads(db, tmp_path)
+    info = manifest(tmp_path)
+    readme = (tmp_path / "downloads" / info["readme"]["name"]).read_text(encoding="utf-8")
+    period = "2026q3 plus 1 filing day (2026-10-01), filed 2026-08-05 to 2026-10-01"
+    assert f"Loaded period: {period}" in readme
+    assert (info["daily_days"], info["skipped"], info["partial_days"]) == (1, 1, 0)
+    assert any("daily index" in source for source in info["sources"])
+    assert set(downloads.DAILY_LIMITS) <= set(info["limits"])
+    about = datasette.metadata(info, {"filing"})
+    assert period in about["description"]
+
+    # An amendment from a later day marks the rows it restates in the published copy too.
+    path = f"edgar/data/1000/{daily_acc(3)}.txt"
+    answers[INDEX_2] = f"{HEADER}\n1000|SOMEONE|4/A|20261002|{path}".encode()
+    answers[daily.ARCHIVES + path] = form_4("4/A", traded(price="12.75")).encode()
+    daily.load_day(db, client, day_2, INDEX_2)
+    downloads.write_downloads(db, tmp_path)
+    folder = tmp_path / "downloads"
+    with closing(sqlite3.connect(folder / manifest(tmp_path)["database"]["name"])) as copy:
+        marks = dict(copy.execute("SELECT accession, by_accession FROM superseded").fetchall())
+    assert marks[daily_acc(1)] == daily_acc(3)
