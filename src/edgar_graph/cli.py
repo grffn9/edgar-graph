@@ -16,6 +16,7 @@ from edgar_graph import (
     __version__,
     codes,
     companies,
+    datasette,
     downloads,
     events,
     export,
@@ -151,6 +152,17 @@ def build_parser() -> argparse.ArgumentParser:
     down = sub.add_parser("downloads", help="write dated SQLite and CSV files for the site to link")
     down.add_argument("out", nargs="?", type=Path, default=Path("public"), help="the site's folder")
     down.set_defaults(handler=cmd_downloads)
+
+    explore = sub.add_parser(
+        "datasette", help="prepare the downloads for Datasette, which adds queries in the browser"
+    )
+    explore.add_argument(
+        "site", nargs="?", type=Path, default=Path("public"), help="the folder with downloads/"
+    )
+    explore.add_argument(
+        "--out", type=Path, default=Path("data/datasette"), help="default: %(default)s"
+    )
+    explore.set_defaults(handler=cmd_datasette)
 
     serve = sub.add_parser("serve", help="preview an exported site on this computer")
     serve.add_argument("dir", nargs="?", type=Path, default=Path("public"))
@@ -527,6 +539,16 @@ def cmd_downloads(args: argparse.Namespace) -> int:
     with _db(args.db, need_data=True) as conn:
         result = downloads.write_downloads(conn, args.out)
     print(f"Wrote {len(result.files)} files ({result.bytes / 1e6:.1f} MB) to {result.out_dir}")
+    return 0
+
+
+def cmd_datasette(args: argparse.Namespace) -> int:
+    result = datasette.write_folder(args.site, args.out)
+    print(f"Wrote {result.tables} tables and {result.queries} example queries to {args.out}")
+    print(
+        f"Try it: uvx datasette -i {result.database} -m {result.metadata} "
+        "--setting sql_time_limit_ms 5000"
+    )
     return 0
 
 
