@@ -9,6 +9,7 @@ import os
 import sqlite3
 import sys
 from collections.abc import Iterator
+from datetime import date
 from pathlib import Path
 
 from edgar_graph import (
@@ -95,6 +96,11 @@ def build_parser() -> argparse.ArgumentParser:
     show = sub.add_parser("show", help="one entity: roles, connections and recent transactions")
     show.add_argument("entity", help="CIK, ticker or exact name")
     show.add_argument("--limit", type=int, default=10, help="transactions to list")
+    show.add_argument(
+        "--as-of",
+        metavar="YYYY-MM-DD",
+        help="count only filings made on or before this date (the filing date, not the trade date)",
+    )
     show.set_defaults(handler=cmd_show)
 
     exp = sub.add_parser("export", help="write the public static site")
@@ -271,6 +277,10 @@ def cmd_search(args: argparse.Namespace) -> int:
 
 
 def cmd_show(args: argparse.Namespace) -> int:
+    try:
+        day = date.fromisoformat(args.as_of) if args.as_of else None
+    except ValueError as err:
+        raise CliError(f"'{args.as_of}' is not a date like 2026-08-15") from err
     with _db(args.db, need_data=True) as conn:
         entity = store.resolve(conn, args.entity) or companies.resolve_former(conn, args.entity)
         if entity is None:
@@ -278,6 +288,9 @@ def cmd_show(args: argparse.Namespace) -> int:
                 f"No company, person or fund matches '{args.entity}'. "
                 f'Try: edgar-graph search "{args.entity}"'
             )
+        first, last = conn.execute("SELECT MIN(filed), MAX(filed) FROM filing").fetchone()
+        if day:
+            store.limit_to(conn, day)
         links = store.links(conn, entity.cik)
         hood = store.neighborhood(conn, entity, links)
         trades, total = store.transactions(conn, entity.cik, limit=args.limit)
@@ -289,6 +302,11 @@ def cmd_show(args: argparse.Namespace) -> int:
     print(f"{entity.kind}, SEC CIK {entity.cik}, {entity.edgar_url}")
     if entity.name != entity.display:
         print(f"Name as filed: {entity.name}")
+    if day:
+        print(
+            f"As of {day}: only filings made by then. Names, tickers and company details are "
+            f"the current ones.\nLoaded insider filings run from {first} to {last}."
+        )
     if profile:
         _print_profile(profile)
     for heading, direction in (("Insiders", "insider"), ("Insider of", "insider_of")):
