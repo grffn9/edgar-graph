@@ -154,6 +154,18 @@ CREATE TABLE IF NOT EXISTS financial (  -- annual figures: see financials.py
     earlier_filed     TEXT,
     PRIMARY KEY (cik, figure, unit, period_end)
 );
+CREATE TABLE IF NOT EXISTS auditor (  -- "audited by" edges: see auditors.py; none feeds `link`
+    accession TEXT NOT NULL,     -- the annual report that names the auditor
+    cik       INTEGER NOT NULL,
+    firm_id   INTEGER NOT NULL,  -- the PCAOB's ID, the auditor's only identity
+    name      TEXT,              -- as filed beside the ID
+    form      TEXT NOT NULL,
+    filed     TEXT NOT NULL,
+    period    TEXT,              -- balance sheet date
+    data_set  TEXT NOT NULL,     -- the SEC file it came from, such as 2025q3 or 2026_11
+    PRIMARY KEY (accession, cik, firm_id)
+);
+CREATE INDEX IF NOT EXISTS auditor_cik ON auditor (cik);
 CREATE INDEX IF NOT EXISTS filing_issuer ON filing (issuer_cik);
 CREATE INDEX IF NOT EXISTS filing_quarter ON filing (quarter);
 CREATE INDEX IF NOT EXISTS role_owner ON role (owner_cik);
@@ -300,6 +312,7 @@ _DETAIL_TABLES = (
     "former_name",
     "company_event",
     "financial",
+    "auditor",
     "wikidata_item",
     "gleif_parent",
 )
@@ -419,6 +432,11 @@ class Trade:
         return self.shares * self.price
 
     @property
+    def misdated(self) -> bool:
+        """Dated after the filing that reports it, so the date is very likely a typing error."""
+        return self.date is not None and self.date > self.filed
+
+    @property
     def amended(self) -> bool:
         return self.form.endswith("/A")
 
@@ -533,7 +551,7 @@ def limit_to(conn: sqlite3.Connection, day: date) -> None:
     rows come from filings a view here.
     """
     views = {"filing": f"t.filed <= '{day.isoformat()}'"}
-    for table in ("formd_filing", "form144_notice", "company_event", "financial"):
+    for table in ("formd_filing", "form144_notice", "company_event", "financial", "auditor"):
         views[table] = views["filing"]
     for table in ("skipped", "form144_skipped"):  # days of the index, which are filing dates
         views[table] = f"t.day <= '{day.isoformat()}'"
@@ -702,12 +720,15 @@ def _trades(conn: sqlite3.Connection, rows: list[sqlite3.Row]) -> list[Trade]:
 def transactions(
     conn: sqlite3.Connection, cik: int, limit: int | None = 50
 ) -> tuple[list[Trade], int]:
-    """Transactions in filings about this company or by this insider: (latest first, total)."""
+    """Transactions in filings about this company or by this insider: (latest first, total).
+
+    A trade dated after its own filing, a typing error such as 2206, is placed by its filing date.
+    """
     params = {"cik": cik, "limit": -1 if limit is None else limit}
     total = conn.execute(f"SELECT COUNT(*) FROM txn t WHERE {_TRADES_OF}", params).fetchone()[0]
     rows = conn.execute(
         f"""SELECT {_TRADE} FROM {_TRADE_FROM} WHERE {_TRADES_OF}
-             ORDER BY t.date DESC, f.filed DESC, t.accession, t.derivative, t.seq
+             ORDER BY MIN(t.date, f.filed) DESC, f.filed DESC, t.accession, t.derivative, t.seq
              LIMIT :limit""",
         params,
     ).fetchall()
