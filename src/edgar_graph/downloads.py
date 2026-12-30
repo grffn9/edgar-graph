@@ -204,6 +204,29 @@ FORMD_ISSUER = Table(
     },
     optional=True,
 )
+WIKIDATA_ITEM = Table(
+    "wikidata_item",
+    "One row per entity with a Wikidata item. From Wikidata, not the SEC.",
+    {
+        "cik": "The entity. Matches entity.cik, and the CIK that Wikidata lists (P5531).",
+        "item": "Wikidata item ID. Its page is https://www.wikidata.org/wiki/ plus this ID.",
+        "lei": "Legal entity ID that Wikidata lists (P1278), with a source and one-to-one with "
+        "the CIK. Always blank for a person.",
+    },
+    optional=True,
+)
+GLEIF_PARENT = Table(
+    "gleif_parent",
+    "One row per parent of a company or fund. From GLEIF, not the SEC.",
+    {
+        "cik": "The company or fund. Matches entity.cik.",
+        "lei": "Its legal entity ID, taken from wikidata_item.",
+        "relation": "direct for the closest parent that consolidates its accounts, ultimate for "
+        "the highest one.",
+        "parent_lei": "The parent's legal entity ID.",
+    },
+    optional=True,
+)
 
 # The allow list: add a Table here to publish it, remove it to stop. Left out on purpose are
 # filing.remarks, role.title, link.title and txn.security, which are free text typed by filers
@@ -222,6 +245,8 @@ PUBLISHED: tuple[Table, ...] = (
     FINANCIAL,
     FORMD_FILING,
     FORMD_ISSUER,
+    WIKIDATA_ITEM,
+    GLEIF_PARENT,
 )
 
 LIMITS = (
@@ -255,6 +280,12 @@ FINANCIAL_LIMITS = (
     "the same thing. A blank is left where no listed tag gives a total, as at many banks.",
     "Share counts are as of the date given and are not adjusted for later stock splits. "
     "Companies that report each share class separately often have none.",
+)
+OUTSIDE_LIMITS = (
+    "Tables named wikidata_* and gleif_* come from outside the SEC. Both sources publish under "
+    "CC0. Neither endorses these files.",
+    "Wikidata is edited by volunteers. Its items are matched by CIK only, never by name, and a "
+    "CIK that several items share is left out.",
 )
 
 # A second check behind the allow list, on column names that must never be published.
@@ -335,6 +366,7 @@ def write_downloads(
         *(DETAIL_LIMITS if details else ()),
         *(EVENT_LIMITS if has_events else ()),
         *(FINANCIAL_LIMITS if has_figures else ()),
+        *(OUTSIDE_LIMITS if WIKIDATA_ITEM in tables else ()),
     ]
     sources = ["SEC insider transactions data sets (Forms 3, 4 and 5)"]
     if form_d:
@@ -345,6 +377,10 @@ def write_downloads(
         sources.append("SEC bulk submissions file (item numbers of Form 8-K filings)")
     if has_figures:
         sources.append("SEC company facts file (annual figures from XBRL)")
+    if WIKIDATA_ITEM in tables:
+        sources.append("Wikidata, wikidata.org (Wikidata items, legal entity IDs)")
+    if GLEIF_PARENT in tables:
+        sources.append("GLEIF, gleif.org (parent companies)")
     about = {
         "generated": now.isoformat(timespec="seconds"),
         "quarters": stats["quarters"],

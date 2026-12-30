@@ -111,6 +111,15 @@ uv run edgar-graph financials --refresh  # downloads tonight's copy instead of r
 
 Like `companies`, it covers the companies in the graph at that moment.
 
+Optionally add facts from outside the SEC, matched by CIK only and labeled with their source:
+
+```bash
+uv run edgar-graph wikidata   # Wikidata items, and legal entity IDs (LEIs) of companies and funds
+uv run edgar-graph gleif      # direct and ultimate parents of those LEIs
+```
+
+Run them in that order after loading filings, and both again after loading more. Each downloads one file to `data/raw/` and reuses it until you pass `--refresh`; `--file` loads one you already have. The requests name only this tool and never send `EDGAR_USER_AGENT`. Wikimedia asks automated clients for a contact and may refuse a request without one, so add `--contact` with a web address or email you're happy to share if that happens.
+
 Look up a company, person or fund by ticker, CIK or name:
 
 ```bash
@@ -136,7 +145,7 @@ uv run edgar-graph downloads public
 
 This writes `public/downloads/`: a dated SQLite file, a CSV of each table, and a README that describes every column, the loaded period and the known limits. The site's About page links them once they exist. Run it again after loading more data; earlier days' files stay until you delete them.
 
-Only the tables and columns in the `PUBLISHED` list in `downloads.py` are written: `entity`, `filing`, `role`, `txn` and `link`, plus `formd_filing` and `formd_issuer` once Form D data is loaded, `company_detail`, `company_listing` and `former_name` once company details are, `company_event` once events are, and `financial` once annual figures are. To publish another table, describe it as a `Table` and add it to that list. Free text typed by filers (remarks, officer titles, security names) and the people named on Form D notices are left out.
+Only the tables and columns in the `PUBLISHED` list in `downloads.py` are written: `entity`, `filing`, `role`, `txn` and `link`, plus `formd_filing` and `formd_issuer` once Form D data is loaded, `company_detail`, `company_listing` and `former_name` once company details are, `company_event` once events are, `financial` once annual figures are, and `wikidata_item` and `gleif_parent` once those sources are. To publish another table, describe it as a `Table` and add it to that list. Free text typed by filers (remarks, officer titles, security names) and the people named on Form D notices are left out.
 
 ## Publish
 
@@ -163,6 +172,7 @@ A feed covers insider filings (Forms 3, 4 and 5), not Form D notices. Each feed 
 | `companies.py` | Picks former names, listed tickers and industry out of it for companies in the graph, and searches former names |
 | `events.py` | Picks a few Form 8-K item numbers out of the same file as dated company events |
 | `financials.py` | Picks annual revenue, net income and shares outstanding out of the SEC's bulk `companyfacts.zip` for companies in the graph |
+| `outside.py` | Downloads and loads Wikidata items, legal entity IDs and GLEIF parents, in their own tables |
 | `store.py` | Schema and graph queries: links, transactions, two-hop neighborhoods, directors on several boards, largest trades, price check |
 | `names.py` | Readable names ("COOK TIMOTHY D" becomes "Timothy D Cook"), person or organization guess, ticker cleanup |
 | `export.py` | Writes the site: the app files plus one JSON file per entity |
@@ -185,6 +195,11 @@ The graph: entities (company, person, organization) keyed by the SEC's CIK, fili
 - Form D notices name executives, directors and promoters, but the data sets give no CIK for them. They are shown as text on the offering, never as people in the graph and never matched to anyone by name, and they are left out of the downloads.
 - Notices of the same fundraise are shown as one offering with the latest notice's facts and links to the earlier ones. Notices are grouped when an amendment names the notice it amends (and they share an issuer), or when one issuer filed identical facts twice. An amendment that names no earlier notice is listed on its own.
 - The Form D reader follows the SEC's published [field reference](https://www.sec.gov/files/Form_D.pdf). It has been tested on invented files in that layout, not yet on a real download.
+- Facts from outside the SEC sit in their own section, with links to their source, and add nothing to the graph's links:
+  - Wikidata items are matched by the SEC CIK they list (property P5531), never by name. A CIK that several items share is left out, and so is one that is a person in only one of the two sources. For people, only the item ID is stored.
+  - No open SEC or GLEIF file was found that ties a CIK to a legal entity ID, so the LEI is the one on the same Wikidata item (P1278). Volunteers edit Wikidata, so an LEI is kept only if its statement cites a source, its check digits are valid, and the CIK, item and LEI pair up one to one.
+  - A GLEIF parent is one that includes the company in its consolidated accounts. Only active relationships with a current registration are used. A company without a parent here may still have one: parents without an LEI and lapsed records aren't covered.
+  - The readers follow the published layouts (SPARQL JSON results and GLEIF's RR-CDF 2.1). They have been tested on invented files, and neither the query nor the downloads have been run against the live services yet.
 - The filings' street address columns are never stored in the graph or published. The same goes for the addresses and phone numbers in the company file and on Form D notices. The downloaded zips in `data/raw/` still have them, and free-text remarks are kept in the database as filed but not exported to the site or the downloads.
 - Nothing here is investment advice.
 
@@ -208,3 +223,5 @@ CI runs the tests, ruff and mypy on every pull request and every push to `main`.
 ## License
 
 The code is [MIT](LICENSE). A license for the data hasn't been chosen yet.
+
+Two optional sources have their own terms. [Wikidata](https://www.wikidata.org/wiki/Wikidata:Licensing)'s structured data and [GLEIF](https://www.gleif.org/en/meta/lei-data-terms-of-use)'s LEI data are both published under [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/), which asks for no attribution. Wikidata still [asks to be credited](https://www.wikidata.org/wiki/Wikidata:Data_access), and GLEIF asks users not to suggest that it supports their service, so the site and the downloads name both and say neither endorses them. No logos are used.

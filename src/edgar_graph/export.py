@@ -9,7 +9,7 @@ from importlib.resources import files
 from pathlib import Path
 from typing import Any
 
-from edgar_graph import codes, companies, events, financials, formd, rss, store
+from edgar_graph import codes, companies, events, financials, formd, outside, rss, store
 
 APP_FILES = ("index.html", "app.js", "style.css")
 TRADES_PER_ENTITY = 300
@@ -92,6 +92,7 @@ def entity_json(
             "left_out": hood.left_out,
         },
         **financials.page_json(conn, entity.cik),
+        "outside": outside.page_json(conn, entity),
         **formd.page_json(conn, entity.cik),
         **events.page_json(conn, entity.cik),
     }
@@ -138,6 +139,7 @@ def export_site(
         **store.stats(conn),
         "formd": formd.stats(conn),
         "events": events.stats(conn),
+        "outside": outside.stats(conn),
     }
     writer.json(data_dir / "meta.json", meta)
     writer.json(data_dir / "codes.json", codes.as_json())

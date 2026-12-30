@@ -24,6 +24,7 @@ Related cases:
 - People and companies are identified by their SEC ID (CIK). Someone who files under two CIKs has two pages, and they are not merged by name.
 - The data comes from the SEC's bulk data sets. If a data set differs from the filing on sec.gov, report it here anyway; the cause may be on the SEC's side.
 - A company's industry, listed tickers and former names are the SEC's own record of it. The company corrects them with the SEC, and the change appears here once a newer copy of that record is loaded.
+- Facts marked "From outside the SEC" are Wikidata's or GLEIF's. Anyone can fix a Wikidata item on its own page, and a GLEIF record can be challenged with GLEIF. A CIK matched to the wrong item can be reported here too.
 
 ## Log
 

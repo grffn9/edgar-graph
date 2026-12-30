@@ -395,6 +395,7 @@
       ),
       companyDetails(e.profile),
       annualFigures(e.financials),
+      outsideFacts(e.outside),
       connections(e),
       insiders.length
         ? section(
@@ -489,6 +490,31 @@
                 ),
               ),
             ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  // ---------- Wikidata and GLEIF ----------
+
+  function outsideFacts(facts) {
+    if (!facts) return null;
+    const { item, lei, parents } = facts;
+    const link = ([id, url]) => external(url, id);
+    const from = (source) => el("span", { class: "muted small" }, ` from ${source}`);
+    return section(
+      "From outside the SEC",
+      "Matched by SEC CIK only, never by name. These facts are not part of any SEC filing and may be out of date.",
+      factTable(
+        factRow("Wikidata item", link(item)),
+        lei ? factRow("Legal entity ID (LEI)", link(lei), from("Wikidata")) : null,
+        parents.map((p) =>
+          factRow(
+            p.relation === "direct" ? "Direct parent" : "Ultimate parent",
+            p.ent ? [entityLink(p.ent), ", LEI "] : "LEI ",
+            link(p.lei),
+            from("GLEIF"),
           ),
         ),
       ),
@@ -796,6 +822,26 @@
             "are not adjusted for later stock splits. Two companies' revenue may not be measured the same way, and " +
             "a figure is left out when a company reports no total for it.",
         ),
+        meta.outside?.wikidata
+          ? el(
+              "p",
+              {},
+              "Some facts come from outside the SEC and are labeled so. Wikidata item IDs and legal entity IDs (LEIs) come from ",
+              external("https://www.wikidata.org/", "Wikidata"),
+              `, loaded ${meta.outside.wikidata}, for entries that give the same SEC CIK. An LEI is shown only when Wikidata ` +
+                "cites a source for it. For people, only the item ID is shown.",
+              meta.outside.gleif
+                ? [
+                    " Parent companies come from the relationship records of the Global Legal Entity Identifier Foundation (",
+                    external("https://www.gleif.org/", "GLEIF"),
+                    `), loaded ${meta.outside.gleif}. A parent is one that includes the company in its consolidated accounts.`,
+                  ]
+                : null,
+              " The data is published under ",
+              external("https://creativecommons.org/publicdomain/zero/1.0/", "CC0"),
+              ". Its publishers don't endorse this site.",
+            )
+          : null,
         downloads,
         el("h2", {}, "Reading the tables"),
         el(
