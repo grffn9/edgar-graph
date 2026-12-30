@@ -223,6 +223,71 @@
     );
   }
 
+  // ---------- proposed sales (Form 144) ----------
+
+  function noticeNotes(n) {
+    const tag = (text, title, url) =>
+      url
+        ? el("a", { class: "tag", href: url, target: "_blank", rel: "noopener", title: `${title} Opens it on sec.gov.` }, text)
+        : el("span", { class: "tag", title }, text);
+    return [
+      n.by ? tag("replaced by amendment", `The later amendment ${n.by} names this notice as the one it amends.`, n.by_url) : null,
+      n.repeats ? tag("repeat", `Says exactly the same as the earlier notice ${n.repeats}.`, n.repeats_url) : null,
+      n.form.endsWith("/A") ? tag("amendment", "An amended notice.") : null,
+      n.plans.length
+        ? tag("10b5-1 plan", `Names a Rule 10b5-1 trading plan adopted ${n.plans.join(", ")}.`)
+        : null,
+      n.account ? el("span", { class: "muted small" }, ` For the account of ${n.account}`) : null,
+    ];
+  }
+
+  function noticeSection(e) {
+    if (!e.notices) return null;
+    const asSeller = e.notices.some((n) => n.seller[0] === e.cik);
+    const asIssuer = e.notices.some((n) => n.issuer[0] === e.cik);
+    const cols = [
+      ["Filed", (n) => n.filed],
+      ...(asSeller ? [["Company", (n) => entityLink(n.issuer)]] : []),
+      ...(asIssuer ? [["Seller", (n) => entityLink(n.seller)]] : []),
+      ["Security", (n, line) => line.security || "—"],
+      ["Shares proposed", (n, line) => shares(line.units), "num"],
+      ["Estimated value", (n, line) => money(line.value), "num"],
+      ["Planned date", (n, line) => line.date || "—"],
+      ["Notes", noticeNotes],
+      ["Source", (n) => external(n.url, `Form ${n.form}`, `SEC filing ${n.acc}`), "src"],
+    ];
+    const partial = e.notices_total > e.notices.length;
+    return section(
+      "Proposed sales",
+      "Form 144 notices that a holder plans to sell. A notice is not a sale: the shares may never be sold, and the " +
+        "filer doesn't have to say so. Shares, value and date are the filer's plan. Any sale an insider made is under Transactions, " +
+        "and the two are not matched, so don't add them together." +
+        (partial ? ` The latest ${fmtCount.format(e.notices.length)} of ${fmtCount.format(e.notices_total)} notices.` : ""),
+      el(
+        "div",
+        { class: "table-wrap" },
+        el(
+          "table",
+          {},
+          el("thead", {}, el("tr", {}, cols.map(([title, , cls]) => el("th", { scope: "col", class: cls }, title)))),
+          el(
+            "tbody",
+            {},
+            e.notices.flatMap((n) =>
+              n.lines.map((line) =>
+                el(
+                  "tr",
+                  { class: n.by || n.repeats ? "restated" : null },
+                  cols.map(([, render, cls]) => el("td", { class: cls }, render(n, line))),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   // ---------- home ----------
 
   function feedTable(trades, cols) {
@@ -410,6 +475,7 @@
           ? tradeTable(e.tx, cols)
           : el("p", { class: "muted" }, "No transactions in the loaded filings. A Form 3 lists holdings only."),
       ),
+      noticeSection(e),
     );
   }
 
@@ -581,6 +647,17 @@
           `, which hold each quarter's Forms 3, 4 and 5, and the EDGAR daily index for newer filings. ` +
             `Loaded here: ${coverage(meta)} (filed ${meta.first_filed} to ${meta.last_filed}). Each transaction links to its filing on sec.gov.`,
         ),
+        meta.form144.notices
+          ? el(
+              "p",
+              {},
+              `Also ${plural(meta.form144.notices, "notice")} of proposed sales (Form 144) from ` +
+                `${plural(meta.form144.days, "filing day")}. ` +
+                (meta.form144.skipped ? `${plural(meta.form144.skipped, "more notice")} could not be read. ` : "") +
+                "They say what a holder plans to sell, not what was sold. They are listed apart from " +
+                "transactions, never matched to them, and don't make anyone an insider or connect companies here.",
+            )
+          : null,
         el("h2", {}, "Reading the tables"),
         el(
           "ul",

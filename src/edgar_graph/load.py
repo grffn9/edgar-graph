@@ -122,6 +122,8 @@ def load_quarter(conn: sqlite3.Connection, path: Path, quarter: str | None = Non
         conn.execute(
             "DELETE FROM entity WHERE cik NOT IN (SELECT issuer_cik FROM filing)"
             " AND cik NOT IN (SELECT owner_cik FROM role)"
+            " AND cik NOT IN (SELECT issuer_cik FROM form144_notice)"
+            " AND cik NOT IN (SELECT seller_cik FROM form144_notice)"
         )
         loaded_at = datetime.now(UTC).isoformat(timespec="seconds")
         conn.execute(

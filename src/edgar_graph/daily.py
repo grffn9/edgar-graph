@@ -1,7 +1,8 @@
 """Top up the graph with filings the quarterly data sets don't hold yet.
 
 The EDGAR daily index names each day's filings. Every Form 3, 4 and 5 in it is fetched once and
-its ownership XML is turned into the same rows load.py makes. Rows are labelled with their
+its ownership XML is turned into the same rows load.py makes. Form 144 notices are fetched the
+same way and go to form144.py's own tables. Rows from Forms 3, 4 and 5 are labelled with their
 quarter, so loading that quarter's data set later replaces them. Fetched filings are parsed in
 memory and never written to disk, because their headers hold street addresses.
 """
@@ -16,8 +17,9 @@ from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
-from edgar_graph import load, sec, store
+from edgar_graph import form144, load, sec, store
 
+FORMS = load.FORMS | form144.FORMS
 ARCHIVES = "https://www.sec.gov/Archives/"
 _INDEX_NAME = re.compile(r"^master\.(\d{8})\.idx(?:\.gz)?$")
 _ACCESSION = re.compile(r"(\d{10}-\d{2}-\d{6})\.txt$")
@@ -52,6 +54,7 @@ class DayResult:
     filings: int
     transactions: int
     skipped: int
+    notices: int = 0
 
 
 def quarter_of(day: date) -> str:
@@ -92,15 +95,16 @@ def _dashed(text: str) -> str:
     return f"{text[:4]}-{text[4:6]}-{text[6:]}" if len(text) == 8 and text.isdigit() else text
 
 
-def parse_index(text: str) -> list[IndexEntry]:
-    """Insider filings in a master index, once each.
+def parse_index(text: str, forms: frozenset[str] = FORMS) -> list[IndexEntry]:
+    """Filings on these forms in a master index, once each.
 
-    The index repeats a filing for its issuer and for every owner, so rows are merged by accession.
+    The index repeats a filing for its issuer and for every owner or seller, so rows are
+    merged by accession.
     """
     entries: dict[str, IndexEntry] = {}
     for line in text.splitlines():
         parts = [part.strip() for part in line.split("|")]
-        if len(parts) != 5 or parts[2] not in load.FORMS:
+        if len(parts) != 5 or parts[2] not in forms:
             continue
         match = _ACCESSION.search(parts[4])
         if match and parts[4].startswith("edgar/data/"):
@@ -216,8 +220,9 @@ def load_day(
     index_url: str,
     progress: Callable[[int, int], Any] | None = None,
     rebuild: bool = True,
+    forms: frozenset[str] = FORMS,
 ) -> DayResult:
-    """Load one day's insider filings.
+    """Load one day's filings on `forms`: load.FORMS, form144.FORMS or both.
 
     Rebuilding links and amendment matches covers the whole graph, so a run of several days passes
     rebuild=False and calls store.refresh_derived once at the end.
@@ -225,19 +230,30 @@ def load_day(
     If sec.gov fails partway, what was fetched is kept and the day isn't marked done, so the next
     run fetches only what is missing.
     """
-    entries = parse_index(sec.text(client.get(index_url)))
-    have = {row[0] for row in conn.execute("SELECT accession FROM filing")}
-    rows, skipped = Rows(), []
+    entries = parse_index(sec.text(client.get(index_url)), forms)
+    have = {
+        row[0]
+        for table in ("filing", "form144_notice")
+        for row in conn.execute(f"SELECT accession FROM {table}")
+    }
+    rows, notices = Rows(), form144.Rows()
+    skipped: list[tuple] = []
+    skipped_notices: list[tuple] = []
     failure: sec.SecError | None = None
     todo = [entry for entry in entries if entry.accession not in have]
     for done, entry in enumerate(todo, start=1):
+        is_notice = entry.form in form144.FORMS
+        unread = skipped_notices if is_notice else skipped
         try:
             submission = sec.text(client.get(ARCHIVES + entry.path))
-            add_filing(rows, submission, entry.accession, day.isoformat())
+            if is_notice:
+                form144.add_notice(notices, submission, entry.accession, day.isoformat())
+            else:
+                add_filing(rows, submission, entry.accession, day.isoformat())
         except sec.NotFound:
-            skipped.append((entry.accession, day.isoformat(), "not found on sec.gov"))
-        except FilingError as err:
-            skipped.append((entry.accession, day.isoformat(), str(err)))
+            unread.append((entry.accession, day.isoformat(), "not found on sec.gov"))
+        except (FilingError, form144.NoticeError) as err:
+            unread.append((entry.accession, day.isoformat(), str(err)))
         except sec.SecError as err:
             failure = err
             break
@@ -253,14 +269,24 @@ def load_day(
             rows.roles,
             rows.trades,
         )
-        conn.execute("DELETE FROM skipped WHERE day = ?", (day.isoformat(),))
-        conn.executemany("INSERT OR REPLACE INTO skipped VALUES (?, ?, ?)", skipped)
-        if failure is None:
-            conn.execute("INSERT OR REPLACE INTO daily_log VALUES (?)", (day.isoformat(),))
+        if forms >= load.FORMS:
+            conn.execute("DELETE FROM skipped WHERE day = ?", (day.isoformat(),))
+            conn.executemany("INSERT OR REPLACE INTO skipped VALUES (?, ?, ?)", skipped)
+            if failure is None:
+                conn.execute("INSERT OR REPLACE INTO daily_log VALUES (?)", (day.isoformat(),))
+        if forms >= form144.FORMS:
+            form144.insert_rows(conn, notices)
+            form144.finish_day(conn, day.isoformat(), skipped_notices, complete=failure is None)
         if rebuild:
             store.rebuild_derived(conn)
         elif rows.filings:
             store.mark_stale(conn)
     if failure is not None:
         raise failure
-    return DayResult(day.isoformat(), len(rows.filings), len(rows.trades), len(skipped))
+    return DayResult(
+        day.isoformat(),
+        len(rows.filings),
+        len(rows.trades),
+        len(skipped) + len(skipped_notices),
+        len(notices.notices),
+    )
