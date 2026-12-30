@@ -187,6 +187,20 @@ def test_an_amendment_marks_the_trade_it_restates_and_nothing_else(db):
     assert (100, 12.5) not in [(t.shares, t.price) for t in store.largest_trades(db, "S")]
 
 
+def test_the_original_filing_date_is_read_and_used(db):
+    dated = submission("4/A", trade(code="G")).replace(
+        "<issuer>", "<dateOfOriginalSubmission>2026-10-01</dateOfOriginalSubmission><issuer>"
+    )
+    client, _, _ = fake_day({1: submission(), 2: dated}, {2: "4/A"})
+    daily.load_day(db, client, DAY, INDEX)
+    stored = dict(
+        db.execute("SELECT accession, original_filed FROM filing WHERE filed > '2026-10'")
+    )
+    assert stored == {accession(1): None, accession(2): "2026-10-01"}
+    marks = {t.accession: t.superseded_by for t in store.transactions(db, JANE)[0]}
+    assert marks[accession(1)] == accession(2)  # only the code changed
+
+
 def test_an_ambiguous_amendment_marks_nothing(db):
     lots = trade(shares="100", price="10").replace("</nonDerivativeTable>", "") + trade(
         shares="200", price="10"

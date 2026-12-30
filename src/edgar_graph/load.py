@@ -207,6 +207,7 @@ def _read_filings(archive: zipfile.ZipFile) -> tuple[dict[str, tuple], dict[int,
             int(cik),
             flag(row.get("AFF10B5ONE") or ""),  # column added in 2023
             row["REMARKS"].strip() or None,
+            iso_date(row.get("DATE_OF_ORIG_SUB") or ""),
         )
         ticker = names.clean_ticker(row["ISSUERTRADINGSYMBOL"])
         _keep_latest(issuers, int(cik), filed, row["ISSUERNAME"].strip(), ticker)

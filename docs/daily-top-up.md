@@ -26,11 +26,39 @@ Links and amendment matches are rebuilt over the whole graph, so a run does it o
 
 ## Amended trades
 
-After a load, `superseded` records each trade that a later amendment restates. The amendment must cover the same company and share an owner CIK, and the row must have the same date, code and table, with the same shares or the same price. If the amendment repeats one row exactly, only that row is marked. Otherwise the amended row must have only one candidate in the earlier filing; with several, none is marked. A price of 0 never counts as a match, since grants usually have one.
+`amendments.py` runs after a load, in two steps.
 
-Both rows stay visible. The earlier one is greyed and marked "possibly restated" with a link to the amendment. It is left out of the largest-trade lists and the price check.
+**Find the filing.** An amendment names the date its original was filed: `DATE_OF_ORIG_SUB` in the data sets, `dateOfOriginalSubmission` in the XML, stored as `filing.original_filed`. The original is the filing with that date, the same company and form, and a shared owner CIK. The period isn't compared, because amendments correct it too. The named date can also be an earlier amendment's. Amendments of one original form a chain, and each is compared with every earlier version. The table `amended` records a filing's latest amendment.
 
-An amendment that changes the date or code, or both the shares and the price, isn't matched, so both rows show unmarked. Showing two rows is safer than hiding a separate trade.
+**Pair the rows, one to one.** Both must be in the same table and have the same security title, ignoring case and punctuation.
+
+| The amendment's row | What happens |
+|---|---|
+| Repeats date, code, shares, price and ownership | Matched |
+| Changes one of those, or shares and price together, and starts from the same share balance | Matched |
+| Changes them and is the only row not repeated in a full restatement | Matched |
+| Its balance runs on from the original's rows, or into them | An added trade, not matched |
+| Fits several rows, or has too few balances to tell | Not matched |
+
+`superseded` records each matched row with the latest amendment that restates it. Both rows stay visible. The earlier one is greyed and marked "possibly restated" with a link to the amendment, and is left out of the largest-trade lists and the price check. An unmatched row of an amended filing is marked "filing amended" and still counts, because showing two rows is safer than hiding a separate trade.
+
+Less certain cases:
+
+- **Two filings on the named day.** Their rows are pooled, and a row counts only if it fits just one of them. Neither filing is noted as amended, since it isn't clear which was.
+- **No filing on the named day.** Nothing is marked, except that amendments naming the same missing original are compared with each other.
+- **No date.** The amendment is compared with every earlier filing on the same form, and only shares or price may differ. `edgar-graph stats` counts these.
+
+Known limits:
+
+- A correction to the shares that leaves the balance unchanged is missed, unless the amendment repeats every other row.
+- Some filers may give the final balance on every row. A missed trade of the same size as the original could then look like a correction.
+- Option tranches with the same date, code, shares and price can't be told apart, because strike prices aren't stored.
+
+**Existing databases.** The next command adds the column and matches again. The dates themselves come from the filings, so run `edgar-graph ingest` again for each loaded quarter; a zip still in the data folder isn't downloaded again. Until then the rule for amendments without a date applies.
+
+**Filing counts** still count both versions, in search order and on links. Each is a real filing, and the count is shown as filings and not as trades.
+
+**Not measured.** The rule was written from the cases described in issue 13 and tested on invented filings only. The number of marks on a real quarter and their error rate are unknown.
 
 ## Not in this slice
 

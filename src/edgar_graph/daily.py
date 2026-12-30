@@ -160,6 +160,7 @@ def add_filing(rows: Rows, submission: str, accession: str, filed: str) -> None:
         int(issuer),
         None if form.startswith("3") else load.flag(_text(root, "aff10b5One")),
         _text(root, "remarks") or None,
+        _date(root, "dateOfOriginalSubmission"),
     )
     load.note_issuer(
         rows.issuers,

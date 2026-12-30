@@ -17,11 +17,13 @@ from itertools import batched
 from pathlib import Path
 from typing import Any
 
+from edgar_graph import amendments
 from edgar_graph.names import ticker_symbols
 
-# Kept in PRAGMA user_version once link and superseded match the filings. A lower number means they
-# are out of date: 0 after mark_stale, or an older rule. Raise it when rebuild_derived changes.
-DERIVED_VERSION = 1
+# Kept in PRAGMA user_version once link, superseded and amended match the filings. A lower number
+# means they are out of date: 0 after mark_stale, or an older rule. Raise it when rebuild_derived
+# changes.
+DERIVED_VERSION = 2
 BUSY_SECONDS = 300  # a rebuild in another process holds the write lock for as long as it takes
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS entity (
@@ -40,6 +42,7 @@ CREATE TABLE IF NOT EXISTS filing (
     issuer_cik  INTEGER NOT NULL REFERENCES entity (cik),
     plan_10b5_1 INTEGER,      -- the Rule 10b5-1 checkbox (2023+); NULL when not answered
     remarks     TEXT,
+    original_filed TEXT,      -- on an amendment, the filing date of the form it amends, as reported
     quarter     TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS role (
@@ -102,6 +105,10 @@ CREATE TABLE IF NOT EXISTS superseded (  -- rebuilt together with link
     by_accession TEXT NOT NULL,          -- the latest amendment that restates the trade
     PRIMARY KEY (accession, derivative, seq)
 );
+CREATE TABLE IF NOT EXISTS amended (  -- rebuilt together with link
+    accession    TEXT PRIMARY KEY,
+    by_accession TEXT NOT NULL           -- the filing's latest amendment
+);
 CREATE INDEX IF NOT EXISTS filing_issuer ON filing (issuer_cik);
 CREATE INDEX IF NOT EXISTS filing_quarter ON filing (quarter);
 CREATE INDEX IF NOT EXISTS role_owner ON role (owner_cik);
@@ -123,8 +130,8 @@ ON CONFLICT (cik) DO UPDATE SET
 """
 INSERT_FILING = """
 INSERT OR REPLACE INTO filing
-    (accession, form, filed, period, issuer_cik, plan_10b5_1, remarks, quarter)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    (accession, form, filed, period, issuer_cik, plan_10b5_1, remarks, original_filed, quarter)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 """
 INSERT_ROLE = """
 INSERT OR REPLACE INTO role (accession, owner_cik, director, officer, ten_pct, other, title)
@@ -170,43 +177,21 @@ SELECT {_ENTITY}, l.director, l.officer, l.ten_pct, l.other, l.title,
 _TRADE = """
 t.accession, t.derivative, t.security, t.date, t.code, t.shares, t.price, t.acq_disp,
 t.shares_after, t.ownership, f.form, f.filed, f.plan_10b5_1,
-s.by_accession AS superseded_by,
+s.by_accession AS superseded_by, m.by_accession AS filing_amended_by,
 i.cik AS i_cik, i.name AS i_name, i.display AS i_display, i.kind AS i_kind, i.ticker AS i_ticker
 """
 _TRADE_FROM = """
 txn t JOIN filing f ON f.accession = t.accession JOIN entity i ON i.cik = f.issuer_cik
 LEFT JOIN superseded s
   ON s.accession = t.accession AND s.derivative = t.derivative AND s.seq = t.seq
+LEFT JOIN amended m ON m.accession = t.accession
 """
 _TRADES_OF = """
 t.accession IN (SELECT accession FROM filing WHERE issuer_cik = :cik
                 UNION SELECT accession FROM role WHERE owner_cik = :cik)
 """
-# Trades that a later amendment sharing an owner appears to restate: same company, date and code,
-# and the same shares or price. If the amended row repeats a row of the filing exactly, it only
-# supersedes that row. Otherwise it must have a single candidate: with several, nothing is marked.
-# It starts from the few amendments; CROSS JOIN keeps SQLite from starting anywhere else.
 _REBUILD_SUPERSEDED = """
-INSERT INTO superseded (accession, derivative, seq, by_accession)
-SELECT accession, derivative, seq, substr(MAX(latest), 11) FROM (
-    SELECT t.accession, t.derivative, t.seq, fa.filed || fa.accession AS latest
-      FROM filing fa
-      CROSS JOIN role ra ON ra.accession = fa.accession
-      CROSS JOIN role r ON r.owner_cik = ra.owner_cik
-      CROSS JOIN filing f ON f.accession = r.accession AND f.issuer_cik = fa.issuer_cik
-           AND (fa.filed, fa.accession) > (f.filed, f.accession)
-      CROSS JOIN txn t ON t.accession = f.accession
-      CROSS JOIN txn a ON a.accession = fa.accession AND a.derivative = t.derivative
-           AND a.date = t.date AND a.code = t.code
-           AND (a.shares = t.shares OR (a.price = t.price AND a.price > 0))
-     WHERE fa.form LIKE '%/A'
-       AND ((a.shares = t.shares AND a.price = t.price)
-            OR NOT EXISTS (SELECT 1 FROM txn same
-                            WHERE same.accession = t.accession AND same.derivative = a.derivative
-                              AND same.seq <> t.seq AND same.date = a.date AND same.code = a.code
-                              AND (same.shares = a.shares
-                                   OR (same.price = a.price AND a.price > 0)))))
- GROUP BY accession, derivative, seq
+INSERT INTO superseded (accession, derivative, seq, by_accession) VALUES (?, ?, ?, ?)
 """
 ROLE_LABELS = (
     ("director", "Director"),
@@ -263,6 +248,7 @@ class Trade:
     issuer: Entity
     owners: tuple[Entity, ...] = ()
     superseded_by: str | None = None  # accession of a later amendment restating this trade
+    filing_amended_by: str | None = None  # the filing's latest amendment, matched row or not
 
     @property
     def value(self) -> float | None:
@@ -302,8 +288,23 @@ def connect(path: str | Path) -> sqlite3.Connection:
     conn = sqlite3.connect(path, timeout=BUSY_SECONDS)
     conn.row_factory = sqlite3.Row
     conn.executescript(SCHEMA)
+    _add_new_columns(conn)
     refresh_derived(conn)  # an older matching rule, or an update that was killed
     return conn
+
+
+def _add_new_columns(conn: sqlite3.Connection) -> None:
+    """Bring a graph made by an older version up to SCHEMA, which only creates whole tables."""
+
+    def outdated() -> bool:
+        columns = {row["name"] for row in conn.execute("PRAGMA table_info(filing)")}
+        return "original_filed" not in columns
+
+    if outdated():
+        with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if outdated():  # another process may have done it while this one waited
+                conn.execute("ALTER TABLE filing ADD COLUMN original_filed TEXT")
 
 
 def is_stale(conn: sqlite3.Connection) -> bool:
@@ -333,7 +334,10 @@ def rebuild_derived(conn: sqlite3.Connection) -> None:
     """Recompute links and superseded trades (call inside a transaction)."""
     rebuild_links(conn)
     conn.execute("DELETE FROM superseded")
-    conn.execute(_REBUILD_SUPERSEDED)
+    conn.execute("DELETE FROM amended")
+    matches = amendments.find(conn)
+    conn.executemany(_REBUILD_SUPERSEDED, [(*key, by) for key, by in matches.trades.items()])
+    conn.executemany("INSERT INTO amended VALUES (?, ?)", matches.filings.items())
     conn.execute(f"PRAGMA user_version = {DERIVED_VERSION}")
 
 
@@ -470,6 +474,7 @@ def _trades(conn: sqlite3.Connection, rows: list[sqlite3.Row]) -> list[Trade]:
             issuer=_entity(row, "i_"),
             owners=tuple(owners.get(row["accession"], ())),
             superseded_by=row["superseded_by"],
+            filing_amended_by=row["filing_amended_by"],
         )
         for row in rows
     ]
@@ -698,6 +703,9 @@ def stats(conn: sqlite3.Connection) -> dict[str, Any]:
         ).fetchone()[0],
         "skipped": count("skipped"),
         "superseded": count("superseded"),
+        "undated_amendments": conn.execute(
+            "SELECT COUNT(*) FROM filing WHERE form LIKE '%/A' AND original_filed IS NULL"
+        ).fetchone()[0],
         "companies": kinds.get("company", 0),
         "people": kinds.get("person", 0),
         "organizations": kinds.get("organization", 0),

@@ -204,6 +204,11 @@ def cmd_stats(args: argparse.Namespace) -> int:
         f"Transactions:  {stats['transactions']:,} as filed, "
         f"{stats['superseded']:,} matched to a later amendment"
     )
+    if stats["undated_amendments"]:
+        print(
+            f"Undated:       {stats['undated_amendments']:,} amendments without the original's "
+            "filing date, matched by a narrower rule; reload their quarters to add it"
+        )
     return 0
 
 
@@ -275,6 +280,10 @@ def cmd_show(args: argparse.Namespace) -> int:
                 ("10b5-1 plan", trade.plan_10b5_1 == 1),
                 ("amended", trade.amended),
                 (f"possibly restated by {trade.superseded_by}", trade.superseded_by is not None),
+                (
+                    f"filing later amended by {trade.filing_amended_by}, this trade not matched",
+                    trade.filing_amended_by is not None and trade.superseded_by is None,
+                ),
                 (f"derivative: {trade.security}", trade.derivative),
                 ("unusual price, check the filing", check.status(trade) == "unusual"),
             )
