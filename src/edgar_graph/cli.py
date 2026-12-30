@@ -16,6 +16,7 @@ from edgar_graph import (
     codes,
     companies,
     downloads,
+    events,
     export,
     formd,
     load,
@@ -84,6 +85,16 @@ def build_parser() -> argparse.ArgumentParser:
     details.add_argument("--refresh", action="store_true", help="download it again (over 1 GB)")
     _add_download_options(details)
     details.set_defaults(handler=cmd_companies)
+
+    ingest_events = sub.add_parser(
+        "events", help="add company events (Form 8-K item codes) from the same submissions file"
+    )
+    ingest_events.add_argument("--file", type=Path, help="load a submissions.zip you already have")
+    ingest_events.add_argument(
+        "--refresh", action="store_true", help="download it again (over 1 GB)"
+    )
+    _add_download_options(ingest_events)
+    ingest_events.set_defaults(handler=cmd_events)
 
     sub.add_parser("stats", help="what's loaded").set_defaults(handler=cmd_stats)
 
@@ -200,19 +211,9 @@ def cmd_ingest_formd(args: argparse.Namespace) -> int:
 
 
 def cmd_companies(args: argparse.Namespace) -> int:
-    path = args.file or args.data_dir / "submissions.zip"
-    if args.file and args.refresh:
-        raise CliError("Pass --file or --refresh, not both")
-    if args.file and not path.is_file():
-        raise CliError(f"No such file: {path}")
+    _check_submissions_options(args)
     with _db(args.db, need_data=True) as conn:
-        if args.refresh or not path.is_file():
-            client = sec.SecClient(sec.user_agent(args.user_agent))
-            print("Downloading submissions.zip from sec.gov (over 1 GB) ...", flush=True)
-            path = sec.download_submissions(client, args.data_dir)
-        elif not args.file:
-            print(f"Using {path}, downloaded earlier. Pass --refresh for a new one.")
-        result = companies.load_companies(conn, path)
+        result = companies.load_companies(conn, _submissions_zip(args))
     print(
         f"Loaded details of {result.companies:,} companies, "
         f"with {result.former_names:,} former names"
@@ -224,14 +225,52 @@ def cmd_companies(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_events(args: argparse.Namespace) -> int:
+    _check_submissions_options(args)
+    with _db(args.db, need_data=True) as conn:
+        result = events.load_events(conn, _submissions_zip(args))
+    print(f"Loaded events from {result.filings:,} Form 8-Ks of {result.companies:,} companies")
+    if result.missing:
+        print(f"Not in the file: {result.missing:,} companies")
+    if result.unreadable:
+        print(f"Not readable:    {result.unreadable:,} lists of filings, skipped")
+    return 0
+
+
+def _check_submissions_options(args: argparse.Namespace) -> None:
+    if args.file and args.refresh:
+        raise CliError("Pass --file or --refresh, not both")
+    if args.file and not args.file.is_file():
+        raise CliError(f"No such file: {args.file}")
+
+
+def _submissions_zip(args: argparse.Namespace) -> Path:
+    """The file named, or the copy in the data folder, downloaded first if need be."""
+    path: Path = args.file or args.data_dir / "submissions.zip"
+    if args.refresh or not path.is_file():
+        client = sec.SecClient(sec.user_agent(args.user_agent))
+        print("Downloading submissions.zip from sec.gov (over 1 GB) ...", flush=True)
+        return sec.download_submissions(client, args.data_dir)
+    if not args.file:
+        print(f"Using {path}, downloaded earlier. Pass --refresh for a new one.")
+    return path
+
+
 def cmd_stats(args: argparse.Namespace) -> int:
     with _db(args.db) as conn:
         stats = store.stats(conn)
         form_d = formd.stats(conn)
+        reported = events.stats(conn)
     if form_d:
         print(
             f"Form D:        {form_d['notices']:,} notices of {form_d['offerings']:,} offerings "
             f"({', '.join(form_d['quarters'])})"
+        )
+    if reported:
+        print(
+            f"8-K events:    {reported['filings']:,} filings "
+            f"of {reported['companies']:,} companies "
+            f"({reported['first_filed']} to {reported['last_filed']})"
         )
     if not stats["filings"] and not form_d:
         print("Nothing loaded yet. Run: edgar-graph ingest 2026q3")
@@ -283,6 +322,7 @@ def cmd_show(args: argparse.Namespace) -> int:
         trades, total = store.transactions(conn, entity.cik, limit=args.limit)
         check = store.PriceCheck(conn)
         offerings = formd.describe(conn, entity.cik)
+        reported = events.describe(conn, entity.cik, args.limit)
         profile = companies.profile(conn, entity)
 
     print(entity.label())
@@ -339,7 +379,7 @@ def cmd_show(args: argparse.Namespace) -> int:
             f"{_cut(codes.label(trade.code), 22):<22}  {amount:>26}  {_money(trade.value):>8}  "
             f"{trade.accession}  {', '.join(notes)}".rstrip()
         )
-    for line in offerings:
+    for line in (*reported, *offerings):
         print(line)
     return 0
 

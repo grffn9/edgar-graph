@@ -91,6 +91,7 @@ td:first-child, td.src { white-space: nowrap; }
 .facts th { width: 11rem; }
 .facts tr:last-child th { border-bottom: 0; }
 .facts .people { margin: 0; padding-left: 1.1rem; }
+tr.event td { background: var(--soft); }
 .pos { color: var(--buy); }
 .neg { color: var(--sell); }
 .code { white-space: nowrap; }

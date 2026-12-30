@@ -164,7 +164,24 @@
     source: ["Source", (t) => external(t.url, `Form ${t.form}`, `SEC filing ${t.acc}`), "src"],
   };
 
-  function tradeTable(trades, columns) {
+  // A company event (Form 8-K item) as a row of the same table. The wording states what was filed
+  // and when, and nothing about the transactions around it.
+  function eventRow(event, items, width) {
+    const what = event.items.map((item) =>
+      el("div", { title: items[item]?.title }, `${items[item]?.label || "Reported item"} (item ${item})`),
+    );
+    return el(
+      "tr",
+      { class: "event" },
+      el("td", {}, event.date),
+      el("td", { colspan: width - 3 }, what, el("span", { class: "muted small" }, `Company event, filed ${event.filed}`)),
+      el("td", {}, event.form.endsWith("/A") ? el("span", { class: "tag", title: "An amendment to an earlier 8-K." }, "amended") : null),
+      el("td", { class: "src" }, external(event.url, `Form ${event.form}`, `SEC filing ${event.acc}`)),
+    );
+  }
+
+  // Rows are transactions, plus company events when `items` says what their item numbers mean.
+  function tradeTable(trades, columns, items) {
     const cols = columns.map((key) => TRADE_COLUMNS[key]);
     return el(
       "div",
@@ -176,7 +193,11 @@
         el(
           "tbody",
           {},
-          trades.map((t) => el("tr", {}, cols.map(([, render, cls]) => el("td", { class: cls }, render(t))))),
+          trades.map((t) =>
+            items && t.items
+              ? eventRow(t, items, cols.length)
+              : el("tr", {}, cols.map(([, render, cls]) => el("td", { class: cls }, render(t)))),
+          ),
         ),
       ),
     );
@@ -312,8 +333,34 @@
     );
   }
 
+  function transactionSection(e, cols, items) {
+    const count = (list, total, word) =>
+      total > list.length ? `The latest ${fmtCount.format(list.length)} of ${plural(total, word)}. ` : "";
+    if (!e.events) {
+      return section(
+        "Transactions",
+        count(e.tx, e.tx_total, "transaction"),
+        e.tx.length
+          ? tradeTable(e.tx, cols)
+          : el("p", { class: "muted" }, "No transactions in the loaded filings. A Form 3 lists holdings only."),
+      );
+    }
+    // Newest first. The sort keeps the exported order within a day, so transactions stay as they were.
+    const rows = [...e.tx, ...e.events].sort((a, b) => (b.date || "").localeCompare(a.date || ""));
+    return section(
+      "Transactions and company events",
+      "Insider transactions by trade date, and events the company reported on Form 8-K by event date. They are " +
+        "listed together by date only: being close in time doesn't mean that one led to the other. Events can go " +
+        "back further than the insider filings loaded here. " +
+        count(e.tx, e.tx_total, "transaction") +
+        count(e.events, e.events_total, "event filing"),
+      tradeTable(rows, cols, items),
+    );
+  }
+
   async function renderEntity(cik) {
     const e = await getJSON(`data/e/${cik}.json`);
+    const eventItems = e.events ? (await getJSON("data/meta.json")).events.items : null;
     document.title = `${e.display} · EDGAR Graph`;
     setFeedLink(e.feed, `${e.display}: insider filings`);
     const insiders = e.links.filter((l) => l.dir === "insider");
@@ -363,13 +410,7 @@
           )
         : null,
       offeringSection(e),
-      section(
-        "Transactions",
-        e.tx_total > e.tx.length ? `The latest ${fmtCount.format(e.tx.length)} of ${fmtCount.format(e.tx_total)}.` : null,
-        e.tx.length
-          ? tradeTable(e.tx, cols)
-          : el("p", { class: "muted" }, "No transactions in the loaded filings. A Form 3 lists holdings only."),
-      ),
+      transactionSection(e, cols, eventItems),
     );
   }
 
@@ -683,6 +724,25 @@
           external("https://www.sec.gov/search-filings/edgar-application-programming-interfaces", "company submissions"),
           ". The industry is the Standard Industrial Classification (SIC) code the SEC lists for the company.",
         ),
+        meta.events?.items
+          ? [
+              el(
+                "p",
+                {},
+                `Company events come from the same bulk file (${plural(meta.events.filings, "filing")}, filed ` +
+                  `${meta.events.first_filed} to ${meta.events.last_filed}). A company reports certain events on ` +
+                  "Form 8-K under numbered items. Only the item numbers are read, not the text, so an event here " +
+                  "doesn't say who or what was involved. These items are shown:",
+              ),
+              el(
+                "ul",
+                {},
+                Object.entries(meta.events.items)
+                  .sort(([a], [b]) => a.localeCompare(b))
+                  .map(([item, { label, title }]) => li(el("b", {}, item), ` ${label}. The form's title: “${title}”.`)),
+              ),
+            ]
+          : null,
         downloads,
         el("h2", {}, "Reading the tables"),
         el(
@@ -732,6 +792,9 @@
           ),
           meta.formd?.quarters
             ? li("Form D notices name people without an SEC ID, so those names are plain text on the offering and are not linked to anyone's page.")
+            : null,
+          meta.events?.items
+            ? li("Company events and transactions are listed together by date only. This site doesn't know of, or suggest, any connection between an event and a trade near it.")
             : null,
           li("Only the loaded quarters are covered. Someone who filed nothing in that period doesn't appear."),
           li("The SEC's files include street addresses, and some include phone numbers. This site never stores or shows them."),

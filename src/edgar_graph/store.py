@@ -99,6 +99,16 @@ CREATE TABLE IF NOT EXISTS former_name (
     last  TEXT
 );
 CREATE INDEX IF NOT EXISTS former_name_cik ON former_name (cik);
+CREATE TABLE IF NOT EXISTS company_event (  -- see events.py; nothing here feeds `link`
+    accession  TEXT NOT NULL,
+    cik        INTEGER NOT NULL,
+    item       TEXT NOT NULL,  -- Form 8-K item number
+    form       TEXT NOT NULL,  -- 8-K, 8-K/A or a variant such as 8-K12B
+    filed      TEXT NOT NULL,
+    event_date TEXT,           -- of the earliest event reported
+    PRIMARY KEY (accession, cik, item)
+);
+CREATE INDEX IF NOT EXISTS company_event_cik ON company_event (cik);
 CREATE INDEX IF NOT EXISTS filing_issuer ON filing (issuer_cik);
 CREATE INDEX IF NOT EXISTS filing_quarter ON filing (quarter);
 CREATE INDEX IF NOT EXISTS role_owner ON role (owner_cik);
@@ -187,7 +197,7 @@ DELETE FROM entity WHERE cik NOT IN (SELECT issuer_cik FROM filing)
     AND cik NOT IN (SELECT cik FROM formd_issuer)
 """
 # These only describe entities that are already there, so their rows go when the entity does.
-_DETAIL_TABLES = ("company_detail", "company_listing", "former_name")
+_DETAIL_TABLES = ("company_detail", "company_listing", "former_name", "company_event")
 _REBUILD_LINKS = """
 INSERT INTO link (owner_cik, issuer_cik, director, officer, ten_pct, other, title,
                   first_filed, last_filed, filings)

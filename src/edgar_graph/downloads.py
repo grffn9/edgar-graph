@@ -14,7 +14,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from edgar_graph import formd, store
+from edgar_graph import events, formd, store
 
 FOLDER = "downloads"
 MANIFEST = "index.json"  # what the site reads to know which files to link
@@ -132,6 +132,21 @@ FORMER_NAME = Table(
     },
     optional=True,
 )
+COMPANY_EVENT = Table(
+    "company_event",
+    "One row per item reported on a company's Form 8-K, for a few items only.",
+    {
+        "accession": "The SEC's accession number, which identifies the filing on sec.gov.",
+        "cik": "The company. Matches entity.cik.",
+        "item": "Form 8-K item number: "
+        + "; ".join(f"{item} {title}" for item, (_, title) in events.ITEMS.items())
+        + ".",
+        "form": "Form type: 8-K or a variant such as 8-K12B, with /A for an amendment.",
+        "filed": "Date filed (YYYY-MM-DD).",
+        "event_date": "Date of the earliest event the filing reports (YYYY-MM-DD).",
+    },
+    optional=True,
+)
 FORMD_FILING = Table(
     "formd_filing",
     "One row per Form D notice of a private offering, including amendments.",
@@ -181,6 +196,7 @@ PUBLISHED: tuple[Table, ...] = (
     COMPANY_DETAIL,
     COMPANY_LISTING,
     FORMER_NAME,
+    COMPANY_EVENT,
     FORMD_FILING,
     FORMD_ISSUER,
 )
@@ -203,6 +219,11 @@ FORM_D_LIMITS = (
 DETAIL_LIMITS = (
     "Industries, listed tickers and former names are the SEC's record of a company on the day "
     "they were loaded, not on the date of any filing.",
+)
+EVENT_LIMITS = (
+    "An event is the item number a company reported under on Form 8-K. It doesn't say who or what "
+    "was involved. An event dated near a transaction is not shown to have anything to do with it.",
+    "An amended 8-K (form ending in /A) is listed as well as the one it amends.",
 )
 
 # A second check behind the allow list, on column names that must never be published.
@@ -275,12 +296,20 @@ def write_downloads(
         conn.rollback()
 
     details = COMPANY_DETAIL in tables
-    limits = [*LIMITS, *(FORM_D_LIMITS if form_d else ()), *(DETAIL_LIMITS if details else ())]
+    has_events = COMPANY_EVENT in tables
+    limits = [
+        *LIMITS,
+        *(FORM_D_LIMITS if form_d else ()),
+        *(DETAIL_LIMITS if details else ()),
+        *(EVENT_LIMITS if has_events else ()),
+    ]
     sources = ["SEC insider transactions data sets (Forms 3, 4 and 5)"]
     if form_d:
         sources.append("SEC Form D data sets")
     if details:
         sources.append("SEC bulk submissions file (industries, listed tickers, former names)")
+    if has_events:
+        sources.append("SEC bulk submissions file (item numbers of Form 8-K filings)")
     about = {
         "generated": now.isoformat(timespec="seconds"),
         "quarters": stats["quarters"],
