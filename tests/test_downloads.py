@@ -7,14 +7,15 @@ import pytest
 from conftest import SECRET_ADDRESS
 from test_companies import write_submissions
 from test_formd import SECRETS, STARTUP, acc, notice, write
+from test_outside import write_gleif, write_wikidata
 
-from edgar_graph import companies, downloads, formd
+from edgar_graph import companies, downloads, formd, outside
 from edgar_graph.cli import main
 
 
 @pytest.fixture
 def full(db, tmp_path):
-    """The graph with its optional sources loaded too: Form D notices and company details."""
+    """The graph with every optional source loaded too."""
     noted = ("Pat", "", "Unlisted", "Promoter", "", "PRIVATE NOTE")
     amended = {"PREVIOUSACCESSIONNUMBER": acc(1), "TOTALAMOUNTSOLD": "9"}
     path = tmp_path / "2026q2_d.zip"
@@ -22,6 +23,8 @@ def full(db, tmp_path):
         db, write(path, notice(1, people=[noted]), notice(2, "10-AUG-26", "D/A", **amended))
     )
     companies.load_companies(db, write_submissions(tmp_path / "submissions.zip"))
+    outside.load_wikidata(db, write_wikidata(tmp_path / "wikidata.json"))
+    outside.load_gleif(db, write_gleif(tmp_path / "gleif.zip"))
     return db
 
 
@@ -125,8 +128,13 @@ def test_readme_and_manifest_state_columns_period_limits_and_license(full, tmp_p
     assert "No license stated yet" in readme and info["license"] in readme
     assert info["form_d"]["quarters"] == ["2026q2"]
     assert "Form D period: 2026q2, filed 2026-08-05 to 2026-08-10" in readme
-    assert len(info["sources"]) == 3 and all(source in readme for source in info["sources"])
-    for limit in (*downloads.LIMITS, *downloads.FORM_D_LIMITS, *downloads.DETAIL_LIMITS):
+    assert len(info["sources"]) == 5 and all(source in readme for source in info["sources"])
+    for limit in (
+        *downloads.LIMITS,
+        *downloads.FORM_D_LIMITS,
+        *downloads.DETAIL_LIMITS,
+        *downloads.OUTSIDE_LIMITS,
+    ):
         assert limit in readme and limit in info["limits"]
     for table, listed in zip(downloads.PUBLISHED, info["tables"], strict=True):
         assert listed["columns"] == table.columns

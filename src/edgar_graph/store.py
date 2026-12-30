@@ -147,6 +147,25 @@ CREATE TABLE IF NOT EXISTS formd_load (
 CREATE INDEX IF NOT EXISTS formd_filing_offering ON formd_filing (offering);
 CREATE INDEX IF NOT EXISTS formd_filing_quarter ON formd_filing (quarter);
 CREATE INDEX IF NOT EXISTS formd_issuer_cik ON formd_issuer (cik);
+
+-- From outside the SEC (outside.py). Nothing here adds an entity or feeds `link`.
+CREATE TABLE IF NOT EXISTS wikidata_item (
+    cik  INTEGER PRIMARY KEY,
+    item TEXT NOT NULL,  -- Wikidata's ID, such as Q312
+    lei  TEXT            -- legal entity ID, as Wikidata gives it; never for a person
+);
+CREATE TABLE IF NOT EXISTS gleif_parent (
+    cik        INTEGER NOT NULL,
+    lei        TEXT NOT NULL,  -- the company's own, which the parent was looked up with
+    relation   TEXT NOT NULL CHECK (relation IN ('direct', 'ultimate')),
+    parent_lei TEXT NOT NULL,
+    PRIMARY KEY (cik, relation)
+);
+CREATE TABLE IF NOT EXISTS outside_load (
+    source    TEXT PRIMARY KEY,  -- wikidata or gleif
+    loaded_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS wikidata_item_lei ON wikidata_item (lei);
 """
 
 UPSERT_ENTITY = """
@@ -187,7 +206,13 @@ DELETE FROM entity WHERE cik NOT IN (SELECT issuer_cik FROM filing)
     AND cik NOT IN (SELECT cik FROM formd_issuer)
 """
 # These only describe entities that are already there, so their rows go when the entity does.
-_DETAIL_TABLES = ("company_detail", "company_listing", "former_name")
+_DETAIL_TABLES = (
+    "company_detail",
+    "company_listing",
+    "former_name",
+    "wikidata_item",
+    "gleif_parent",
+)
 _REBUILD_LINKS = """
 INSERT INTO link (owner_cik, issuer_cik, director, officer, ten_pct, other, title,
                   first_filed, last_filed, filings)

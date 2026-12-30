@@ -8,7 +8,7 @@ import io
 import os
 import sqlite3
 import sys
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 from edgar_graph import (
@@ -19,6 +19,7 @@ from edgar_graph import (
     export,
     formd,
     load,
+    outside,
     rss,
     sec,
     store,
@@ -84,6 +85,19 @@ def build_parser() -> argparse.ArgumentParser:
     details.add_argument("--refresh", action="store_true", help="download it again (over 1 GB)")
     _add_download_options(details)
     details.set_defaults(handler=cmd_companies)
+
+    for name, handler, about in (
+        ("wikidata", cmd_wikidata, "add Wikidata items and legal entity IDs, matched by CIK only"),
+        ("gleif", cmd_gleif, "add parent companies from GLEIF (run `wikidata` first)"),
+    ):
+        extra = sub.add_parser(name, help=about)
+        extra.add_argument("--file", type=Path, help="load a file you already have")
+        extra.add_argument("--refresh", action="store_true", help="download it again")
+        extra.add_argument("--data-dir", type=Path, default=DEFAULT_RAW, help="download cache")
+        extra.add_argument(
+            "--contact", help="web address or email to send with the download (default: none)"
+        )
+        extra.set_defaults(handler=handler)
 
     sub.add_parser("stats", help="what's loaded").set_defaults(handler=cmd_stats)
 
@@ -224,6 +238,53 @@ def cmd_companies(args: argparse.Namespace) -> int:
     return 0
 
 
+def _outside_file(
+    args: argparse.Namespace, name: str, host: str, download: Callable[..., Path]
+) -> Path:
+    """The file to load: the one named, the one downloaded earlier, or a new download."""
+    if args.file and args.refresh:
+        raise CliError("Pass --file or --refresh, not both")
+    if args.file:
+        if not args.file.is_file():
+            raise CliError(f"No such file: {args.file}")
+        return args.file
+    path = args.data_dir / name
+    if args.refresh or not path.is_file():
+        print(f"Downloading {name} from {host} ...", flush=True)
+        return download(args.data_dir, args.contact)
+    print(f"Using {path}, downloaded earlier. Pass --refresh for a new one.")
+    return path
+
+
+def cmd_wikidata(args: argparse.Namespace) -> int:
+    with _db(args.db, need_data=True) as conn:
+        path = _outside_file(
+            args, outside.WIKIDATA_FILE, "query.wikidata.org", outside.download_wikidata
+        )
+        result = outside.load_wikidata(conn, path)
+    print(f"Linked {result.items:,} entities to Wikidata, {result.leis:,} with a legal entity ID")
+    for count, why in (
+        (result.shared, "CIKs that several Wikidata items share"),
+        (result.mismatched, "CIKs that are a person in only one of the two sources"),
+        (result.doubtful_leis, "legal entity IDs with no source or no one-to-one match"),
+    ):
+        if count:
+            print(f"Left out: {count:,} {why}")
+    return 0
+
+
+def cmd_gleif(args: argparse.Namespace) -> int:
+    with _db(args.db, need_data=True) as conn:
+        if not conn.execute("SELECT 1 FROM wikidata_item WHERE lei IS NOT NULL").fetchone():
+            raise CliError("No legal entity IDs loaded yet. Run: edgar-graph wikidata")
+        path = _outside_file(args, outside.GLEIF_FILE, "gleif.org", outside.download_gleif)
+        result = outside.load_gleif(conn, path)
+    print(f"Loaded {result.parents:,} parents of {result.companies:,} companies and funds")
+    if result.conflicting:
+        print(f"Left out: {result.conflicting:,} with more than one current parent of a kind")
+    return 0
+
+
 def cmd_stats(args: argparse.Namespace) -> int:
     with _db(args.db) as conn:
         stats = store.stats(conn)
@@ -284,6 +345,7 @@ def cmd_show(args: argparse.Namespace) -> int:
         check = store.PriceCheck(conn)
         offerings = formd.describe(conn, entity.cik)
         profile = companies.profile(conn, entity)
+        from_outside = outside.describe(conn, entity)
 
     print(entity.label())
     print(f"{entity.kind}, SEC CIK {entity.cik}, {entity.edgar_url}")
@@ -291,6 +353,8 @@ def cmd_show(args: argparse.Namespace) -> int:
         print(f"Name as filed: {entity.name}")
     if profile:
         _print_profile(profile)
+    for line in from_outside:
+        print(line)
     for heading, direction in (("Insiders", "insider"), ("Insider of", "insider_of")):
         rows = [link for link in links if link.direction == direction]
         if rows:
