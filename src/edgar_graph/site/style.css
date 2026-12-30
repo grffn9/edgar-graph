@@ -115,6 +115,13 @@ tr.event td { background: var(--soft); }
 .kind-person { color: var(--person); }
 .kind-organization { color: var(--org); }
 .summary { font-size: 1.05rem; max-width: 75ch; }
+.asof { display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: center; color: var(--muted); }
+.asof input, .asof button {
+  font: inherit; padding: 4px 8px; color: var(--text);
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
+}
+.asof button { cursor: pointer; }
+.asof-notice { max-width: 80ch; padding: 10px 14px; border-left: 3px solid var(--accent); background: var(--soft); }
 
 /* connections map */
 .map-wrap { margin: 0; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); padding: 8px; }

@@ -215,6 +215,21 @@ def of(conn: sqlite3.Connection, cik: int, years: int = YEARS) -> list[Reported]
     return found
 
 
+def stats(conn: sqlite3.Connection) -> dict[str, Any]:
+    """What's loaded, or an empty dict when no figure is."""
+    figures, companies, first, last = conn.execute(
+        "SELECT COUNT(*), COUNT(DISTINCT cik), MIN(filed), MAX(filed) FROM financial"
+    ).fetchone()
+    if not figures:
+        return {}
+    return {
+        "figures": figures,
+        "companies": companies,
+        "first_filed": first,
+        "last_filed": last,
+    }
+
+
 def page_json(conn: sqlite3.Connection, cik: int) -> dict[str, Any]:
     """What a company's page needs, or nothing if no figures are loaded for it."""
 

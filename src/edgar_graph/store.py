@@ -11,6 +11,7 @@ import statistics
 from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
+from datetime import date
 from itertools import batched
 from pathlib import Path
 from typing import Any
@@ -407,6 +408,35 @@ def delete_orphans(conn: sqlite3.Connection) -> None:
     conn.execute(_ORPHANS)
     for table in _DETAIL_TABLES:
         conn.execute(f"DELETE FROM {table} WHERE cik NOT IN (SELECT cik FROM entity)")
+
+
+def limit_to(conn: sqlite3.Connection, day: date) -> None:
+    """Make every later query on this connection see only filings made on or before `day`.
+
+    SQLite looks a table name up among temporary objects first, so a temporary view named after
+    each dated table hides its later rows; the stored data is untouched. Links are rolled up again
+    from what is left. A `financial` row counts by the filing it cites, so a figure given again
+    later is missing, not wrong. Entities (latest name, ticker), company details and facts from
+    outside the SEC have no filing date, so they stay as they are now. Give any new table whose
+    rows come from filings a view here.
+    """
+    views = {"filing": f"t.filed <= '{day.isoformat()}'"}
+    for table in ("formd_filing", "company_event", "financial"):
+        views[table] = views["filing"]
+    for table, parent in (
+        ("role", "filing"),
+        ("txn", "filing"),
+        ("formd_issuer", "formd_filing"),
+        ("formd_person", "formd_filing"),
+    ):
+        views[table] = (
+            f"EXISTS (SELECT 1 FROM main.{parent} f WHERE f.accession = t.accession"
+            f" AND f.filed <= '{day.isoformat()}')"
+        )
+    for table, keep in views.items():
+        conn.execute(f"CREATE TEMP VIEW {table} AS SELECT * FROM main.{table} t WHERE {keep}")
+    conn.execute("CREATE TEMP TABLE link AS SELECT * FROM main.link WHERE 0")
+    conn.execute(_REBUILD_LINKS)
 
 
 def is_empty(conn: sqlite3.Connection) -> bool:

@@ -139,6 +139,7 @@ def export_site(
         **store.stats(conn),
         "formd": formd.stats(conn),
         "events": events.stats(conn),
+        "financials": financials.stats(conn),
         "outside": outside.stats(conn),
     }
     writer.json(data_dir / "meta.json", meta)

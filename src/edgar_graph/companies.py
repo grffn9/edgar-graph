@@ -48,6 +48,11 @@ def load_companies(conn: sqlite3.Connection, path: Path) -> LoadResult:
             conn.execute(f"DELETE FROM {table}")
         for submission in read_submissions(path, wanted):
             cik, data = submission.cik, submission.data
+            if data and "facts" in data:  # its files have the same names, but none of the details
+                raise DatasetError(
+                    f"{path.name} is the SEC's company facts file, which `edgar-graph financials` "
+                    "reads. Company details are in submissions.zip"
+                )
             if data is None or not _is_about(data, cik):
                 unreadable += 1
                 continue

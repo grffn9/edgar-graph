@@ -124,6 +124,7 @@ Look up a company, person or fund by ticker, CIK or name:
 
 ```bash
 uv run edgar-graph show AAPL        # roles, connected companies and recent transactions
+uv run edgar-graph show AAPL --as-of 2026-09-15   # only what had been filed by that date
 uv run edgar-graph search "cook"    # find by any part of a name (former names too) or ticker
 uv run edgar-graph stats            # what's loaded
 ```
@@ -136,6 +137,20 @@ Wrote 28,443 files (123.4 MB) to public
 $ uv run edgar-graph serve public
 Serving public at http://127.0.0.1:8000/  (Ctrl+C to stop)
 ```
+
+### What was public on a date
+
+Each entity page has a date box, and the date goes in the address (`#/e/320193?asof=2026-09-15`), so the view can be linked. It goes by filing date, not trade date: a trade made on the 10th and filed on the 14th is missing on the 12th, and so is an amendment filed later. The browser filters the entity file the site already has, so this adds no files to an export. What that means:
+
+- Transactions, insiders and Form D notices filed later are left out, and counts cover only what is left. The map draws direct connections only, because the file has no dates for the second step.
+- An entity file holds its latest 300 transactions by trade date. When older ones are missing the page says so, and it doesn't claim there were none.
+- Facts without a filing date are marked "current": company details, and the role and title of an insider who also filed later. Names and tickers are always the latest.
+- A fundraise amended later shows its earlier notices without amounts, because the file has only the latest notice's facts.
+- The home page always shows the latest.
+
+`show --as-of` works from the database instead, so its roles, titles, counts, second-step connections and Form D facts are exactly those of the date. Names, tickers and company details are still the current ones. Neither can go back before the first loaded quarter.
+
+### Open-data downloads
 
 Add open-data downloads to the site (optional):
 
