@@ -9,7 +9,7 @@ import zipfile
 from pathlib import Path
 
 import pytest
-from conftest import ACME, GLOBEX, JANE, SECRET_ADDRESS
+from conftest import ACME, GLOBEX, JANE, SECRET_ADDRESS, entity_page
 
 from edgar_graph import companies, export, sec, store
 from edgar_graph.cli import main
@@ -244,10 +244,10 @@ def test_export_carries_details_and_a_former_name_index(loaded, tmp_path):
         return json.loads((out / "data" / name).read_text(encoding="utf-8"))
 
     assert read("former.json") == [[ACME, "ROADRUNNER WIDGETS", "COYOTE HOLDINGS"]]
-    profile = read(f"e/{ACME}.json")["profile"]
+    profile = entity_page(out, ACME)["profile"]
     assert profile["industry"] == "Motor Vehicles & Passenger Car Bodies"
     assert profile["former"][0] == ["ROADRUNNER WIDGETS", "2001-05-04", "2010-01-31"]
-    assert read(f"e/{JANE}.json")["profile"] is None
+    assert entity_page(out, JANE)["profile"] is None
 
 
 def test_export_works_before_any_details_are_loaded(db, tmp_path):

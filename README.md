@@ -22,7 +22,7 @@ One quarter of data (2026q3, a single download of about 10 MB) gives:
 | Funds and other organizations | 1,598 |
 | Insider links (person or fund to company) | 26,133 |
 
-Exported as a site, that quarter is 28,443 files (123.4 MB).
+Exported as a site, that quarter is about 9,400 files and 123 MB.
 
 An example of what you can see. Apple's page lists its insiders and their roles, the companies it is connected to through them (NIKE through Timothy D Cook, Emerson Electric through Jennifer Newstead), and each transaction with its accession number:
 
@@ -133,20 +133,19 @@ Build the public site and preview it:
 
 ```console
 $ uv run edgar-graph export public
-Wrote 28,443 files (123.4 MB) to public
 $ uv run edgar-graph serve public
 Serving public at http://127.0.0.1:8000/  (Ctrl+C to stop)
 ```
 
 ### What was public on a date
 
-Each entity page has a date box, and the date goes in the address (`#/e/320193?asof=2026-09-15`), so the view can be linked. It goes by filing date, not trade or event date: a trade made on the 10th and filed on the 14th is missing on the 12th, and so is an amendment filed later. The browser filters the entity file the site already has, so this adds no files to an export. What that means:
+Each entity page has a date box, and the date goes in the address (`#/e/320193?asof=2026-09-15`), so the view can be linked. It goes by filing date, not trade or event date: a trade made on the 10th and filed on the 14th is missing on the 12th, and so is an amendment filed later. The browser filters the entity data the site already has, so this adds no files to an export. What that means:
 
-- Transactions, insiders, company events and Form D notices filed later are left out, and counts cover only what is left. The map draws direct connections only, because the file has no dates for the second step.
-- An entity file holds its latest 300 transactions by trade date and 100 event filings by event date. When older ones are missing the page says so, and it doesn't claim there were none.
+- Transactions, insiders, company events and Form D notices filed later are left out, and counts cover only what is left. The map draws direct connections only, because the export has no dates for the second step.
+- An entity page holds its latest 300 transactions by trade date and 100 event filings by event date. When older ones are missing the page says so, and it doesn't claim there were none.
 - An annual figure goes by the latest report that gives it, the only one kept. A figure given again in a later report is therefore left out, even if an earlier report had made it public by then, and the page says so.
 - Facts without a filing date are marked "current": company details, facts from outside the SEC, and the role and title of an insider who also filed later. Names and tickers are always the latest.
-- A fundraise amended later shows its earlier notices without amounts, because the file has only the latest notice's facts.
+- A fundraise amended later shows its earlier notices without amounts, because the export has only the latest notice's facts.
 - The home page always shows the latest.
 
 `show --as-of` works from the database instead, so its roles, titles, counts, second-step connections, events and Form D facts are exactly those of the date. Annual figures have the same limit as on the pages. Names, tickers, company details and facts from outside the SEC are still the current ones. Neither can show insider filings from before the first loaded quarter.
@@ -192,7 +191,16 @@ Datasette runs on a server, unlike the static site, and no public copy is hosted
 
 ## Publish
 
-`public/` is plain static files, so any static host works: GitHub Pages, Netlify or a storage bucket. One quarter is about 28,000 files and 120 MB. Some free hosts cap the number of files (Cloudflare Pages allows 20,000), so check before loading many quarters.
+`public/` is plain static files, so any static host works: GitHub Pages, Netlify or a storage bucket. Nothing publishes it automatically yet.
+
+Entity pages are combined into at most 10,000 files, however many quarters you load: the page for CIK 320193 is in `data/e/193.json`, the remainder of the CIK divided by 10,000. That leaves room for feeds and downloads under a 20,000-file limit such as [Cloudflare Pages' free plan](https://developers.cloudflare.com/pages/platform/limits/). More quarters make the files larger instead. On invented data of a realistic size:
+
+| | Files | Total | Median page download, compressed |
+|---|---:|---:|---:|
+| 1 quarter (28,000 entities) | 9,370 | 123 MB | 2.6 KB |
+| 4 quarters (62,000 entities) | 9,990 | 414 MB | 6.1 KB |
+
+Total size is the next limit to watch: [GitHub Pages](https://docs.github.com/en/pages/getting-started-with-github-pages/github-pages-limits) allows 1 GB, and open-data downloads count toward it too. Cloudflare Pages also allows at most 25 MiB a file, which the SQLite download can pass once a few quarters are loaded.
 
 ### RSS feeds
 
@@ -218,7 +226,7 @@ A feed covers insider filings (Forms 3, 4 and 5), not Form D notices. Each feed 
 | `outside.py` | Downloads and loads Wikidata items, legal entity IDs and GLEIF parents, in their own tables |
 | `store.py` | Schema and graph queries: links, transactions, two-hop neighborhoods, directors on several boards, largest trades, price check |
 | `names.py` | Readable names ("COOK TIMOTHY D" becomes "Timothy D Cook"), person or organization guess, ticker cleanup |
-| `export.py` | Writes the site: the app files plus one JSON file per entity |
+| `export.py` | Writes the site: the app files plus JSON files that each hold a few entities' pages |
 | `rss.py` | Writes the optional RSS feeds of recent insider filings |
 | `downloads.py` | Writes the dated SQLite and CSV files from an explicit list of tables and columns |
 | `datasette.py` | Copies the published SQLite file for Datasette, with table descriptions and example queries |

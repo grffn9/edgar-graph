@@ -1,11 +1,10 @@
 """Annual figures from an invented companyfacts.zip in the layout the SEC describes."""
 
-import json
 import sqlite3
 from pathlib import Path
 
 import pytest
-from conftest import ACME, GLOBEX, JANE
+from conftest import ACME, GLOBEX, JANE, entity_page
 from test_companies import Response, client, write_submissions
 
 from edgar_graph import export, financials, sec, store
@@ -279,7 +278,7 @@ def test_export_carries_the_figures_with_their_filings(loaded, tmp_path):
     export.export_site(loaded, tmp_path / "public")
 
     def page(cik: int) -> dict:
-        return json.loads((tmp_path / f"public/data/e/{cik}.json").read_text(encoding="utf-8"))
+        return entity_page(tmp_path / "public", cik)
 
     rows = page(ACME)["financials"]
     assert [row["label"] for row in rows] == [
