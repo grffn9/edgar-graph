@@ -580,10 +580,49 @@
     );
   }
 
+  // ---------- downloads ----------
+
+  // Null when `edgar-graph downloads` hasn't been run for this site.
+  async function downloadsSection() {
+    const d = await getJSON("downloads/index.json").catch(() => null);
+    if (!d) return null;
+    const size = (bytes) => (bytes < 1e6 ? `${Math.ceil(bytes / 1e3)} KB` : `${(bytes / 1e6).toFixed(1)} MB`);
+    const file = ({ name, bytes }, text) =>
+      el("a", { href: `downloads/${encodeURIComponent(name)}`, download: true }, `${text} (${size(bytes)})`);
+    return el(
+      "section",
+      { id: "downloads" },
+      el("h2", {}, "Download the data"),
+      el(
+        "p",
+        {},
+        `Built ${d.generated.slice(0, 10)} from ${d.quarters.join(", ")}, filed ${d.first_filed} to ${d.last_filed}. ${d.license}`,
+      ),
+      el(
+        "ul",
+        {},
+        el("li", {}, file(d.database, "SQLite, all tables")),
+        el("li", {}, file(d.readme, "README, every column described")),
+      ),
+      d.tables.map((t) =>
+        el(
+          "details",
+          {},
+          el("summary", {}, el("b", {}, t.name), ` · ${plural(t.rows, "row")} · `, file(t.csv, "CSV")),
+          el("p", {}, t.about),
+          el("ul", {}, Object.entries(t.columns).map(([name, text]) => el("li", {}, el("b", {}, name), `: ${text}`))),
+        ),
+      ),
+      el("p", {}, "Known limits of these files:"),
+      el("ul", {}, d.limits.map((limit) => el("li", {}, limit))),
+    );
+  }
+
   // ---------- about ----------
 
   async function renderAbout() {
     const meta = await getJSON("data/meta.json");
+    const downloads = await downloadsSection();
     document.title = "About · EDGAR Graph";
     const li = (...parts) => el("li", {}, ...parts);
     setView(
@@ -628,6 +667,7 @@
           external("https://www.sec.gov/search-filings/edgar-application-programming-interfaces", "company submissions"),
           ". The industry is the Standard Industrial Classification (SIC) code the SEC lists for the company.",
         ),
+        downloads,
         el("h2", {}, "Reading the tables"),
         el(
           "ul",

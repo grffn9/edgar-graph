@@ -11,7 +11,7 @@ import sys
 from collections.abc import Iterator
 from pathlib import Path
 
-from edgar_graph import __version__, codes, companies, export, formd, load, sec, store
+from edgar_graph import __version__, codes, companies, downloads, export, formd, load, sec, store
 
 DEFAULT_RAW = Path("data/raw")
 ENV_FILE = Path(".env")
@@ -96,6 +96,10 @@ def build_parser() -> argparse.ArgumentParser:
     exp.add_argument("out", nargs="?", type=Path, default=Path("public"))
     exp.set_defaults(handler=cmd_export)
 
+    down = sub.add_parser("downloads", help="write dated SQLite and CSV files for the site to link")
+    down.add_argument("out", nargs="?", type=Path, default=Path("public"), help="the site's folder")
+    down.set_defaults(handler=cmd_downloads)
+
     serve = sub.add_parser("serve", help="preview an exported site on this computer")
     serve.add_argument("dir", nargs="?", type=Path, default=Path("public"))
     serve.add_argument("--port", type=int, default=8000)
@@ -109,7 +113,7 @@ def main(argv: list[str] | None = None) -> int:
     _tolerant_output()
     try:
         return args.handler(args)
-    except (CliError, sec.SecError, load.DatasetError) as err:
+    except (CliError, sec.SecError, load.DatasetError, downloads.DownloadError) as err:
         print(f"error: {err}", file=sys.stderr)
         return 1
 
@@ -336,6 +340,13 @@ def cmd_export(args: argparse.Namespace) -> int:
         )
     print(f"Wrote {result.files:,} files ({result.bytes / 1e6:.1f} MB) to {result.out_dir}")
     print(f"Preview it: edgar-graph serve {result.out_dir}")
+    return 0
+
+
+def cmd_downloads(args: argparse.Namespace) -> int:
+    with _db(args.db, need_data=True) as conn:
+        result = downloads.write_downloads(conn, args.out)
+    print(f"Wrote {len(result.files)} files ({result.bytes / 1e6:.1f} MB) to {result.out_dir}")
     return 0
 
 

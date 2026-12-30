@@ -111,6 +111,16 @@ $ uv run edgar-graph serve public
 Serving public at http://127.0.0.1:8000/  (Ctrl+C to stop)
 ```
 
+Add open-data downloads to the site (optional):
+
+```bash
+uv run edgar-graph downloads public
+```
+
+This writes `public/downloads/`: a dated SQLite file, a CSV of each table, and a README that describes every column, the loaded period and the known limits. The site's About page links them once they exist. Run it again after loading more data; earlier days' files stay until you delete them.
+
+Only the tables and columns in the `PUBLISHED` list in `downloads.py` are written: `entity`, `filing`, `role`, `txn` and `link`. To publish another table, describe it as a `Table` and add it to that list. Free text typed by filers (remarks, officer titles, security names) is left out. No license is stated yet for the data.
+
 ## Publish
 
 `public/` is plain static files, so any static host works: GitHub Pages, Netlify or a storage bucket. One quarter is about 28,000 files and 120 MB. Some free hosts cap the number of files (Cloudflare Pages allows 20,000), so check before loading many quarters.
@@ -127,6 +137,7 @@ Serving public at http://127.0.0.1:8000/  (Ctrl+C to stop)
 | `store.py` | Schema and graph queries: links, transactions, two-hop neighborhoods, directors on several boards, largest trades, price check |
 | `names.py` | Readable names ("COOK TIMOTHY D" becomes "Timothy D Cook"), person or organization guess, ticker cleanup |
 | `export.py` | Writes the site: the app files plus one JSON file per entity |
+| `downloads.py` | Writes the dated SQLite and CSV files from an explicit list of tables and columns |
 | `site/` | `index.html`, `app.js`, `style.css`, with no frameworks and no CDNs |
 
 The graph: entities (company, person, organization) keyed by the SEC's CIK, filings, per-filing roles (director, officer, 10% owner, other), transactions, and a `link` table that rolls roles up per insider and company with first and last filing dates. `data/edgar-graph.db` is ordinary SQLite, so any SQLite tool can query it.
@@ -140,7 +151,7 @@ The graph: entities (company, person, organization) keyed by the SEC's CIK, fili
 - Form D notices name executives, directors and promoters, but the data sets give no CIK for them. They are shown as text on the offering, never as people in the graph and never matched to anyone by name.
 - Notices of the same fundraise are shown as one offering with the latest notice's facts and links to the earlier ones. Notices are grouped when an amendment names the notice it amends (and they share an issuer), or when one issuer filed identical facts twice. An amendment that names no earlier notice is listed on its own.
 - The Form D reader follows the SEC's published [field reference](https://www.sec.gov/files/Form_D.pdf). It has been tested on invented files in that layout, not yet on a real download.
-- The filings' street address columns are never stored in the graph or published. The same goes for the addresses and phone numbers in the company file and on Form D notices. The downloaded zips in `data/raw/` still have them, and free-text remarks are kept in the database as filed but not exported.
+- The filings' street address columns are never stored in the graph or published. The same goes for the addresses and phone numbers in the company file and on Form D notices. The downloaded zips in `data/raw/` still have them, and free-text remarks are kept in the database as filed but not exported to the site or the downloads.
 - Nothing here is investment advice.
 
 ## Develop
