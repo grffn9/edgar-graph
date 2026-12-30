@@ -29,7 +29,7 @@ Public figures: EDGAR covers anyone who is a corporate insider, large holder or 
 1. **Insiders (done).** Whole market from the quarterly data sets, SQLite graph, CLI, static site with entity pages, connections maps, largest trades and the directors on the most boards.
 2. **Fresher and fuller ownership.** Daily top-up from the EDGAR daily index (same parser fed by per-filing XML); fold amendments into the filings they correct; Schedules 13D/13G; Form 13F with an open identifier mapping (FIGI) instead of republished CUSIPs; Form 144.
 3. **Events and structure.** Form D raises and related persons; 8-K items next to insider activity; Exhibit 21 subsidiaries.
-4. **Context.** Former names, industries and financials from the submissions and XBRL APIs; auditor and pay-versus-performance data; enrichment from Wikidata and GLEIF (legal entity IDs and parent companies).
+4. **Context.** Former names, listed tickers and industries from the submissions bulk file (done); financials from the XBRL APIs; auditor and pay-versus-performance data; enrichment from Wikidata and GLEIF (legal entity IDs and parent companies).
 5. **Public launch.** Hosting (GitHub Pages or a bucket, sharding entity files past host file limits), open-data downloads (SQLite, CSV), per-entity RSS, an as-of-date view, Datasette for journalists, a corrections process, and code and data licenses. Optional: link House and Senate STOCK Act reports through Wikidata.
 
 ## Guardrails

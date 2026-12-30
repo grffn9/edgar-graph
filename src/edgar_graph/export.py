@@ -9,7 +9,7 @@ from importlib.resources import files
 from pathlib import Path
 from typing import Any
 
-from edgar_graph import codes, store
+from edgar_graph import codes, companies, store
 
 APP_FILES = ("index.html", "app.js", "style.css")
 TRADES_PER_ENTITY = 300
@@ -79,6 +79,7 @@ def entity_json(
         "kind": entity.kind,
         "ticker": entity.ticker,
         "edgar": entity.edgar_url,
+        "profile": companies.profile_json(conn, entity),
         "links": [link_json(link) for link in links],
         "tx": [trade_json(trade, check) for trade in trades],
         "tx_total": total,
@@ -130,6 +131,7 @@ def export_site(
     index = [[*ref(e), activity.get(e.cik, 0)] for e in entities]
     index.sort(key=lambda row: (-row[4], row[1]))  # busiest first, so search shows them first
     writer.json(data_dir / "search.json", index)
+    writer.json(data_dir / "former.json", companies.former_index(conn))
     writer.json(
         data_dir / "feed.json",
         {
