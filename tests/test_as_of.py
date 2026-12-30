@@ -28,7 +28,7 @@ def graph(db, tmp_path):
         "D/A",
         acme,
         PREVIOUSACCESSIONNUMBER=acc(1),
-        TOTALAMOUNTSOLD="4000000",
+        TOTALAMOUNTSOLD="4200000",
     )
     formd.load_quarter(db, write(tmp_path / "2026q3_d.zip", first, later))
     db.execute("INSERT INTO company_detail VALUES (?, '3490', 'Metal Products')", (ACME,))
@@ -106,7 +106,7 @@ def test_page_shows_only_what_was_filed_by_the_date(pages):
 
     assert "4 insiders" in now["text"] and "John Q Smith" in now["text"]
     assert "As of" not in now["text"] and "current" not in now["text"]
-    assert "$4.0M" in now["text"]
+    assert "$4.2M" in now["text"]
 
     assert then["title"] == "ACME CORP as of 2026-09-01 · EDGAR Graph"
     assert "3 insiders had reported on this company by 2026-09-01." in then["text"]
@@ -117,7 +117,7 @@ def test_page_shows_only_what_was_filed_by_the_date(pages):
     assert not any(link.startswith(f"#/e/{GLOBEX}") for link in then["links"])
     assert "Company details current" in then["text"]
     # The file has only the September notice's facts; the August notice is still linked.
-    assert "$4.0M" not in then["text"] and "2026-09-05" not in then["text"]
+    assert "$4.2M" not in then["text"] and "2026-09-05" not in then["text"]
     assert any(acc(1) in link for link in then["links"])
     assert not any(acc(2) in link for link in then["links"])
     # Links keep the date, one leads back to the latest, and error reports name the view.
