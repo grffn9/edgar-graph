@@ -46,9 +46,9 @@ Transactions (10 most recent of 23)
   ...
 ```
 
-The site adds search, a page for every company, person and fund (a connections map, roles, up to 300 of the latest transactions, each with its sec.gov link, and any private offerings, company events and company details you've loaded), a home page with the largest purchases and sales and the directors on the most boards, and an About page that explains the method and every transaction code.
+The site adds search, a page for every company, person and fund (a connections map, roles, up to 300 of the latest transactions, each with its sec.gov link, and any private offerings, company events, annual figures, company details and outside facts you've loaded), a home page with the largest purchases and sales and the directors on the most boards, and an About page that explains the method and every transaction code.
 
-Version 1 covers Forms 3, 4 and 5, loaded from the SEC's quarterly [insider transactions data sets](https://www.sec.gov/data-research/sec-markets-data/insider-transactions-data-sets), which go back to 2006q1. Optional commands add private fundraises from the SEC's [Form D data sets](https://www.sec.gov/data-research/sec-markets-data/form-d-data-sets), each company's industry, listed tickers and former names from its bulk submissions file, events companies reported on Form 8-K from that same file, and annual revenue, net income and shares outstanding from its XBRL company facts file. [docs/roadmap.md](docs/roadmap.md) covers what comes next: ownership filings (13D/13G, 13F) and links to public officials.
+Version 1 covers Forms 3, 4 and 5, loaded from the SEC's quarterly [insider transactions data sets](https://www.sec.gov/data-research/sec-markets-data/insider-transactions-data-sets), which go back to 2006q1. Optional commands add private fundraises from the SEC's [Form D data sets](https://www.sec.gov/data-research/sec-markets-data/form-d-data-sets), each company's industry, listed tickers and former names from its bulk submissions file, events companies reported on Form 8-K from that same file, annual revenue, net income and shares outstanding from its XBRL company facts file, and links to [Wikidata](https://www.wikidata.org/) and parent companies from [GLEIF](https://www.gleif.org/), which are labeled as coming from outside the SEC. [docs/roadmap.md](docs/roadmap.md) covers what comes next: ownership filings (13D/13G, 13F) and links to public officials.
 
 ## Install
 
@@ -109,7 +109,7 @@ uv run edgar-graph financials            # downloads companyfacts.zip (over 1 GB
 uv run edgar-graph financials --refresh  # downloads tonight's copy instead of reusing that one
 ```
 
-Like `companies`, it covers the companies in the graph at that moment.
+Like `companies`, it covers the companies in the graph at that moment, and running it again replaces what was loaded.
 
 Optionally add facts from outside the SEC, matched by CIK only and labeled with their source:
 
@@ -140,15 +140,16 @@ Serving public at http://127.0.0.1:8000/  (Ctrl+C to stop)
 
 ### What was public on a date
 
-Each entity page has a date box, and the date goes in the address (`#/e/320193?asof=2026-09-15`), so the view can be linked. It goes by filing date, not trade date: a trade made on the 10th and filed on the 14th is missing on the 12th, and so is an amendment filed later. The browser filters the entity file the site already has, so this adds no files to an export. What that means:
+Each entity page has a date box, and the date goes in the address (`#/e/320193?asof=2026-09-15`), so the view can be linked. It goes by filing date, not trade or event date: a trade made on the 10th and filed on the 14th is missing on the 12th, and so is an amendment filed later. The browser filters the entity file the site already has, so this adds no files to an export. What that means:
 
-- Transactions, insiders and Form D notices filed later are left out, and counts cover only what is left. The map draws direct connections only, because the file has no dates for the second step.
-- An entity file holds its latest 300 transactions by trade date. When older ones are missing the page says so, and it doesn't claim there were none.
-- Facts without a filing date are marked "current": company details, and the role and title of an insider who also filed later. Names and tickers are always the latest.
+- Transactions, insiders, company events and Form D notices filed later are left out, and counts cover only what is left. The map draws direct connections only, because the file has no dates for the second step.
+- An entity file holds its latest 300 transactions by trade date and 100 event filings by event date. When older ones are missing the page says so, and it doesn't claim there were none.
+- An annual figure goes by the latest report that gives it, the only one kept. A figure given again in a later report is therefore left out, even if an earlier report had made it public by then, and the page says so.
+- Facts without a filing date are marked "current": company details, facts from outside the SEC, and the role and title of an insider who also filed later. Names and tickers are always the latest.
 - A fundraise amended later shows its earlier notices without amounts, because the file has only the latest notice's facts.
 - The home page always shows the latest.
 
-`show --as-of` works from the database instead, so its roles, titles, counts, second-step connections and Form D facts are exactly those of the date. Names, tickers and company details are still the current ones. Neither can go back before the first loaded quarter.
+`show --as-of` works from the database instead, so its roles, titles, counts, second-step connections, events and Form D facts are exactly those of the date. Annual figures have the same limit as on the pages. Names, tickers, company details and facts from outside the SEC are still the current ones. Neither can show insider filings from before the first loaded quarter.
 
 ### Open-data downloads
 
@@ -210,8 +211,8 @@ A feed covers insider filings (Forms 3, 4 and 5), not Form D notices. Each feed 
 | `sec.py` | Checks the User-Agent, spaces requests (under 7 a second; the SEC allows 10), finds and downloads a quarter's zip |
 | `load.py` | Reads the zip's tab-separated tables into SQLite in one transaction; reloading a quarter replaces it |
 | `formd.py` | Downloads, loads and queries the Form D data sets, in their own `formd_*` tables |
-| `submissions.py` | Streams the SEC's bulk `submissions.zip`, one company file at a time, without holding the file list in memory |
-| `companies.py` | Picks former names, listed tickers and industry out of it for companies in the graph, and searches former names |
+| `submissions.py` | Streams the SEC's bulk `submissions.zip` and `companyfacts.zip`, one company file at a time, without holding the file list in memory |
+| `companies.py` | Picks former names, listed tickers and industry out of `submissions.zip` for companies in the graph, and searches former names |
 | `events.py` | Picks a few Form 8-K item numbers out of the same file as dated company events |
 | `financials.py` | Picks annual revenue, net income and shares outstanding out of the SEC's bulk `companyfacts.zip` for companies in the graph |
 | `outside.py` | Downloads and loads Wikidata items, legal entity IDs and GLEIF parents, in their own tables |
@@ -223,7 +224,7 @@ A feed covers insider filings (Forms 3, 4 and 5), not Form D notices. Each feed 
 | `datasette.py` | Copies the published SQLite file for Datasette, with table descriptions and example queries |
 | `site/` | `index.html`, `app.js`, `style.css`, with no frameworks and no CDNs |
 
-The graph: entities (company, person, organization) keyed by the SEC's CIK, filings, per-filing roles (director, officer, 10% owner, other), transactions, and a `link` table that rolls roles up per insider and company with first and last filing dates. Form D notices, company details, company events and annual figures sit in their own tables and add no links. `data/edgar-graph.db` is ordinary SQLite, so any SQLite tool can query it.
+The graph: entities (company, person, organization) keyed by the SEC's CIK, filings, per-filing roles (director, officer, 10% owner, other), transactions, and a `link` table that rolls roles up per insider and company with first and last filing dates. Form D notices, company details, company events, annual figures and facts from outside the SEC sit in their own tables and add no links. `data/edgar-graph.db` is ordinary SQLite, so any SQLite tool can query it.
 
 ## Accuracy and privacy
 

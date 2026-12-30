@@ -936,6 +936,12 @@
     const downloads = await downloadsSection();
     document.title = "About · EDGAR Graph";
     const li = (...parts) => el("li", {}, ...parts);
+    const added = [
+      meta.formd?.quarters && "the private fundraises that companies and funds report on Form D",
+      meta.events?.items && "certain events that companies report on Form 8-K",
+      meta.financials?.figures && "a few figures from companies' annual reports",
+      meta.outside?.wikidata && "links to Wikidata and legal entity IDs, from outside the SEC",
+    ].filter(Boolean);
     setView(
       el(
         "article",
@@ -948,7 +954,7 @@
             "tell the SEC when they buy, sell, receive or give away the company's stock, on Forms 3, 4 and 5, which " +
             "the SEC publishes on EDGAR. This site links those filings into one graph: companies, the people and funds " +
             "who report as their insiders, and what each of them reported." +
-            (meta.formd?.quarters ? " It adds the private fundraises that companies and funds report on Form D." : ""),
+            (added.length ? ` It adds ${listWords(added)}.` : ""),
         ),
         el("h2", {}, "Where the data comes from"),
         el(
@@ -1085,7 +1091,7 @@
           meta.events?.items
             ? li("Company events and transactions are listed together by date only. This site doesn't know of, or suggest, any connection between an event and a trade near it.")
             : null,
-          li("Only the loaded quarters are covered. Someone who filed nothing in that period doesn't appear."),
+          li("Insider filings cover only the loaded quarters. Someone who filed nothing in that period doesn't appear."),
           li("The SEC's files include street addresses, and some include phone numbers. This site never stores or shows them."),
           li("Nothing here is investment advice."),
         ),
