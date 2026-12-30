@@ -165,6 +165,10 @@ The graph: entities (company, person, organization) keyed by the SEC's CIK, fili
 - The filings' street address columns are never stored in the graph or published. The same goes for the addresses and phone numbers in the company file and on Form D notices. The downloaded zips in `data/raw/` still have them, and free-text remarks are kept in the database as filed but not exported to the site or the downloads.
 - Nothing here is investment advice.
 
+## Report an error
+
+Every page of the site has a "Report an error" link, which opens a public [GitHub form](https://github.com/grffn9/edgar-graph/issues/new?template=data-error.yml). [CORRECTIONS.md](CORRECTIONS.md) explains what can be fixed here and what needs an amended SEC filing, and logs every correction.
+
 ## Develop
 
 ```bash
@@ -180,4 +184,4 @@ CI runs the tests, ruff and mypy on every pull request and every push to `main`.
 
 ## License
 
-[MIT](LICENSE)
+The code is [MIT](LICENSE). A licence for the data hasn't been chosen yet.
