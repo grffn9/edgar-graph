@@ -34,6 +34,9 @@ def trade_json(trade: store.Trade, check: store.PriceCheck) -> dict[str, Any]:
     if trade.superseded_by:
         flags["by"] = trade.superseded_by
         flags["by_url"] = store.filing_url(trade.issuer.cik, trade.superseded_by)
+    elif trade.filing_amended_by:
+        flags["am"] = trade.filing_amended_by
+        flags["am_url"] = store.filing_url(trade.issuer.cik, trade.filing_amended_by)
     return {
         **flags,
         "date": trade.date,

@@ -145,22 +145,34 @@
       tag("10b5-1 plan", "The filer ticked the box saying this was made under a pre-arranged Rule 10b5-1 trading plan.");
     }
     if (t.form.endsWith("/A")) tag("amended", "From an amended filing that corrects an earlier one.");
-    if (t.by) {
+    const amendmentTag = (text, url, accession, title) =>
       tags.push(
         el(
           "a",
           {
             class: "tag",
-            href: t.by_url,
+            href: url,
             target: "_blank",
             rel: "noopener",
-            title:
-              `A later amendment (${t.by}) lists a trade with the same company, date and code, and the same ` +
-              "shares or price. It may replace this row. Opens the amendment on sec.gov.",
-            "aria-label": `possibly restated: see later amendment ${t.by} on sec.gov`,
+            title: `${title} Opens the amendment on sec.gov.`,
+            "aria-label": `${text}: see later amendment ${accession} on sec.gov`,
           },
-          "possibly restated",
+          text,
         ),
+      );
+    if (t.by) {
+      amendmentTag(
+        "possibly restated",
+        t.by_url,
+        t.by,
+        `A later amendment (${t.by}) lists a trade that looks like this one, repeated or corrected. It may replace this row.`,
+      );
+    } else if (t.am) {
+      amendmentTag(
+        "filing amended",
+        t.am_url,
+        t.am,
+        `A later amendment (${t.am}) appears to amend this filing, but no trade in it was matched to this row, which may still be valid.`,
       );
     }
     if (t.deriv) tag("derivative", `A derivative security: ${t.security || "an option, warrant or similar"}.`);
@@ -608,7 +620,7 @@
             "People and organizations are identified only by their SEC ID (CIK), never by matching names. Readable " +
               "names such as “Timothy D Cook” are generated from the filed name (“COOK TIMOTHY D”), which each page also shows.",
           ),
-          li("Amended filings are marked “amended” and listed as well as the filing they correct. When a later amendment sharing a filer lists a trade with the same company, date and code, and the same shares or price, the earlier row is greyed and marked “possibly restated”, and the largest-trade lists leave it out. This is an automatic match and can be wrong, for example when several trades were made on one day at one price. If an amendment changes the date or code, or both shares and price, no match is made and both rows show unmarked."),
+          li("Amended filings are marked “amended” and listed as well as the filing they correct. An amendment is matched to the filing it corrects by company, filer, form and the original filing date it names. When it repeats one of that filing’s trades, or lists it with a correction, the earlier row is greyed and marked “possibly restated”, and the largest-trade lists leave it out. This is an automatic match and can be wrong. When it is unclear which row was corrected, or whether a trade was added, both rows stay and the earlier one is marked “filing amended”. If the original filing can’t be identified, both may show unmarked."),
           li(
             "Prices are typed by hand, and a total typed into the price box can turn a small sale into a billion-dollar " +
               "one. The largest-trade lists only include trades priced within 3× of the median price at least three " +
