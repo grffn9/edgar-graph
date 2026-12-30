@@ -2,6 +2,7 @@
 
 import http.client
 import json
+import sqlite3
 import urllib.error
 from datetime import date
 
@@ -260,6 +261,104 @@ def test_update_command_through_to_the_site(capsys, db_path, tmp_path, monkeypat
     text += "\n".join(conn.iterdump())
     conn.close()
     assert not any(secret in text for secret in SECRET_ADDRESS)
+
+
+DAY_2 = date(2026, 10, 2)
+INDEX_2 = FOLDER + "master.20261002.idx"
+
+
+@pytest.fixture
+def two_days(db_path, monkeypatch):
+    """Day 1 holds a sale, day 2 its amendment. Returns the answers and a list of rebuilds."""
+    client, answers, _ = fake_day({1: submission()})
+    path = f"edgar/data/1000/{accession(2)}.txt"
+    answers[INDEX_2] = f"{HEADER}\n1000|SOMEONE|4/A|20261002|{path}".encode()
+    answers[daily.ARCHIVES + path] = submission("4/A", trade(price="12.75")).encode()
+    names = [{"name": url.rsplit("/", 1)[1]} for url in (INDEX, INDEX_2)]
+    answers[FOLDER + "index.json"] = json.dumps({"directory": {"item": names}}).encode()
+    monkeypatch.setattr(sec, "SecClient", lambda agent: client)
+    monkeypatch.setenv(sec.USER_AGENT_ENV, "Jane Doe jane@example.com")
+    rebuilds = []
+    rebuild = store.rebuild_derived
+
+    def counted(conn):
+        rebuilds.append(1)
+        rebuild(conn)
+
+    monkeypatch.setattr(store, "rebuild_derived", counted)
+    return client, answers, rebuilds
+
+
+def assert_derived_is_current(path, filings, restated):
+    """Read the tables as they are on disk: opening through store.connect would repair them."""
+    conn = sqlite3.connect(path)
+    conn.row_factory = sqlite3.Row
+    try:
+        assert not store.is_stale(conn)
+        link = next(link for link in store.links(conn, JANE) if link.other.cik == ACME)
+        assert (link.filings, store.superseded_count(conn, JANE)) == (filings, restated)
+    finally:
+        conn.close()
+
+
+def test_a_run_of_several_days_rebuilds_once(two_days, db_path):
+    _, _, rebuilds = two_days
+    assert main(["--db", str(db_path), "update", "--until", "2026-10-03"]) == 0
+    assert len(rebuilds) == 1
+    assert_derived_is_current(db_path, filings=3, restated=1)
+    assert main(["--db", str(db_path), "update", "--until", "2026-10-03"]) == 0
+    assert len(rebuilds) == 1  # nothing new, nothing rebuilt
+
+
+def test_a_run_that_stops_early_still_rebuilds(two_days, db_path, capsys):
+    _, answers, rebuilds = two_days
+    answers[INDEX_2] = 429
+    assert main(["--db", str(db_path), "update", "--until", "2026-10-03"]) == 1
+    assert "429" in capsys.readouterr().err
+    assert len(rebuilds) == 1
+    assert_derived_is_current(db_path, filings=2, restated=0)
+
+
+def test_ctrl_c_still_rebuilds(two_days, db_path, monkeypatch):
+    client, _, rebuilds = two_days
+    get = client.get
+
+    def interrupted(url):
+        if url == INDEX_2:
+            raise KeyboardInterrupt
+        return get(url)
+
+    monkeypatch.setattr(client, "get", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        main(["--db", str(db_path), "update", "--until", "2026-10-03"])
+    assert len(rebuilds) == 1
+    assert_derived_is_current(db_path, filings=2, restated=0)
+
+
+def test_after_a_kill_between_days_the_next_command_rebuilds(two_days, db_path, capsys):
+    client, _, rebuilds = two_days
+    conn = store.connect(db_path)
+    for day, url in ((DAY, INDEX), (DAY_2, INDEX_2)):
+        daily.load_day(conn, client, day, url, rebuild=False)
+    conn.close()  # what a killed run leaves: both days committed, no rebuild
+    conn = sqlite3.connect(db_path)
+    assert store.is_stale(conn) and rebuilds == []
+    conn.close()
+    assert main(["--db", str(db_path), "stats"]) == 0
+    assert "2 matched to a later amendment" in capsys.readouterr().out
+    assert len(rebuilds) == 1
+    assert_derived_is_current(db_path, filings=3, restated=1)
+
+
+def test_a_failed_rebuild_leaves_the_graph_marked_stale(two_days, db, monkeypatch):
+    client, _, _ = two_days
+    daily.load_day(db, client, DAY, INDEX, rebuild=False)
+    monkeypatch.setattr(store, "_REBUILD_SUPERSEDED", "not sql")
+    links = db.execute("SELECT COUNT(*) FROM link").fetchone()[0]
+    with pytest.raises(sqlite3.OperationalError):
+        store.refresh_derived(db)
+    assert store.is_stale(db)
+    assert db.execute("SELECT COUNT(*) FROM link").fetchone()[0] == links
 
 
 def test_update_on_an_empty_graph_needs_a_first_day(capsys, tmp_path):

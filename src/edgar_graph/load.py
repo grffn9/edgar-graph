@@ -139,7 +139,7 @@ def insert_rows(
     roles: list[tuple],
     trades: list[tuple],
 ) -> None:
-    """Write parsed rows (call inside a transaction, then store.rebuild_derived)."""
+    """Write parsed rows (in a transaction that then calls store.rebuild_derived or mark_stale)."""
     # A filing already stored under another quarter or day is replaced whole, never mixed.
     for table in ("txn", "role"):
         conn.executemany(f"DELETE FROM {table} WHERE accession = ?", [(key,) for key in filings])
