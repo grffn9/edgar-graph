@@ -424,6 +424,21 @@ def transactions(
     return _trades(conn, rows), total
 
 
+def filing_trades(conn: sqlite3.Connection, accessions: Iterable[str]) -> dict[str, list[Trade]]:
+    """Each filing's transactions in the order filed, keyed by accession number."""
+    found: dict[str, list[Trade]] = defaultdict(list)
+    for chunk in batched(accessions, 500):
+        marks = ",".join("?" * len(chunk))
+        rows = conn.execute(
+            f"""SELECT {_TRADE} FROM {_TRADE_FROM} WHERE t.accession IN ({marks})
+                 ORDER BY t.accession, t.derivative, t.seq""",
+            chunk,
+        ).fetchall()
+        for trade in _trades(conn, rows):
+            found[trade.accession].append(trade)
+    return found
+
+
 def neighborhood(
     conn: sqlite3.Connection,
     center: Entity,

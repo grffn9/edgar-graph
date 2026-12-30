@@ -11,7 +11,7 @@ import sys
 from collections.abc import Iterator
 from pathlib import Path
 
-from edgar_graph import __version__, codes, export, load, sec, store
+from edgar_graph import __version__, codes, export, load, rss, sec, store
 
 DEFAULT_RAW = Path("data/raw")
 ENV_FILE = Path(".env")
@@ -70,6 +70,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     exp = sub.add_parser("export", help="write the public static site")
     exp.add_argument("out", nargs="?", type=Path, default=Path("public"))
+    exp.add_argument("--site-url", help="address the site will be published at; turns on RSS feeds")
+    exp.add_argument(
+        "--feeds",
+        type=int,
+        help="most RSS feeds to write, one file each, for the entities with the most recent "
+        f"filings (default: {rss.DEFAULT_FEEDS}; needs --site-url)",
+    )
     exp.set_defaults(handler=cmd_export)
 
     serve = sub.add_parser("serve", help="preview an exported site on this computer")
@@ -225,12 +232,26 @@ def cmd_show(args: argparse.Namespace) -> int:
 
 
 def cmd_export(args: argparse.Namespace) -> int:
+    if args.feeds is not None and args.site_url is None:
+        raise CliError("--feeds needs --site-url, because feeds hold full web addresses")
+    if args.feeds is not None and args.feeds < 1:
+        raise CliError("--feeds must be 1 or more. Leave out --site-url to write no feeds")
+    try:
+        site_url = rss.site_base(args.site_url) if args.site_url is not None else None
+    except ValueError as err:
+        raise CliError(str(err)) from err
     with _db(args.db, need_data=True) as conn:
         print(f"Exporting to {args.out} ...", flush=True)
         result = export.export_site(
-            conn, args.out, progress=lambda done, total: print(f"  {done:,} of {total:,} pages")
+            conn,
+            args.out,
+            progress=lambda done, total: print(f"  {done:,} of {total:,} pages"),
+            site_url=site_url,
+            max_feeds=args.feeds or rss.DEFAULT_FEEDS,
         )
     print(f"Wrote {result.files:,} files ({result.bytes / 1e6:.1f} MB) to {result.out_dir}")
+    if result.feeds:
+        print(f"Included {result.feeds:,} RSS feeds with links to {site_url}")
     print(f"Preview it: edgar-graph serve {result.out_dir}")
     return 0
 

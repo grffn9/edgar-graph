@@ -98,6 +98,16 @@ Serving public at http://127.0.0.1:8000/  (Ctrl+C to stop)
 
 `public/` is plain static files, so any static host works: GitHub Pages, Netlify or a storage bucket. One quarter is about 28,000 files and 120 MB. Some free hosts cap the number of files (Cloudflare Pages allows 20,000), so check before loading many quarters.
 
+### RSS feeds
+
+Feeds are off by default. They need the site's public address, because a feed's links must be complete:
+
+```bash
+uv run edgar-graph export public --site-url https://example.org/insiders/ --feeds 200
+```
+
+Each feed is one more file (`feeds/<CIK>.xml`), so only a limited number of companies, people and funds get one: those with the most filings in the last 90 days of the loaded data, 500 unless `--feeds` says otherwise. A page with a feed links to it. A feed lists the entity's 30 latest filings, each linked to sec.gov, with amendments labeled. An item's ID is the filing's accession number, so exporting again doesn't bring back old filings as new. An entity that drops out of the busiest group loses its feed at the next export, so keep the limit steady or raise it once people subscribe.
+
 ## How it works
 
 | Module | Job |
@@ -107,6 +117,7 @@ Serving public at http://127.0.0.1:8000/  (Ctrl+C to stop)
 | `store.py` | Schema and graph queries: links, transactions, two-hop neighborhoods, directors on several boards, largest trades, price check |
 | `names.py` | Readable names ("COOK TIMOTHY D" becomes "Timothy D Cook"), person or organization guess, ticker cleanup |
 | `export.py` | Writes the site: the app files plus one JSON file per entity |
+| `rss.py` | Writes the optional RSS feeds of recent filings |
 | `site/` | `index.html`, `app.js`, `style.css`, with no frameworks and no CDNs |
 
 The graph: entities (company, person, organization) keyed by the SEC's CIK, filings, per-filing roles (director, officer, 10% owner, other), transactions, and a `link` table that rolls roles up per insider and company with first and last filing dates. `data/edgar-graph.db` is ordinary SQLite, so any SQLite tool can query it.

@@ -96,6 +96,12 @@
     window.scrollTo(0, 0);
   }
 
+  // Points the page head at the entity's RSS feed, so browsers and readers can find it.
+  function setFeedLink(path, title) {
+    document.head.querySelector('link[rel="alternate"][type="application/rss+xml"]')?.remove();
+    if (path) document.head.append(el("link", { rel: "alternate", type: "application/rss+xml", title, href: path }));
+  }
+
   // ---------- transactions ----------
 
   function codeCell(t) {
@@ -309,6 +315,7 @@
   async function renderEntity(cik) {
     const e = await getJSON(`data/e/${cik}.json`);
     document.title = `${e.display} · EDGAR Graph`;
+    setFeedLink(e.feed, `${e.display}: insider filings`);
     const insiders = e.links.filter((l) => l.dir === "insider");
     const insiderOf = e.links.filter((l) => l.dir === "insider_of");
     const cols = [
@@ -331,7 +338,13 @@
         el("h1", {}, e.display, e.ticker ? el("span", { class: "tick big" }, e.ticker) : null),
         e.name !== e.display ? el("p", { class: "muted" }, `Name as filed: ${e.name}`) : null,
         el("p", { class: "summary" }, summary(e, insiders, insiderOf)),
-        el("p", { class: "muted small" }, `SEC CIK ${e.cik} · `, external(e.edgar, "All of its filings on sec.gov")),
+        el(
+          "p",
+          { class: "muted small" },
+          `SEC CIK ${e.cik} · `,
+          external(e.edgar, "All of its filings on sec.gov"),
+          e.feed ? [" · ", el("a", { href: e.feed }, "RSS feed of new filings")] : null,
+        ),
       ),
       connections(e),
       insiders.length
@@ -679,6 +692,7 @@
   async function route() {
     const hash = location.hash || "#/";
     const match = hash.match(/^#\/e\/(\d+)$/);
+    setFeedLink(null);
     try {
       if (match) await renderEntity(Number(match[1]));
       else if (hash === "#/about") await renderAbout();
