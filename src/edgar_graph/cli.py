@@ -17,6 +17,7 @@ from edgar_graph import (
     companies,
     downloads,
     export,
+    financials,
     formd,
     load,
     rss,
@@ -84,6 +85,14 @@ def build_parser() -> argparse.ArgumentParser:
     details.add_argument("--refresh", action="store_true", help="download it again (over 1 GB)")
     _add_download_options(details)
     details.set_defaults(handler=cmd_companies)
+
+    money = sub.add_parser(
+        "financials", help="add annual revenue, net income and shares outstanding (XBRL)"
+    )
+    money.add_argument("--file", type=Path, help="load a companyfacts.zip you already have")
+    money.add_argument("--refresh", action="store_true", help="download it again (over 1 GB)")
+    _add_download_options(money)
+    money.set_defaults(handler=cmd_financials)
 
     sub.add_parser("stats", help="what's loaded").set_defaults(handler=cmd_stats)
 
@@ -224,6 +233,30 @@ def cmd_companies(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_financials(args: argparse.Namespace) -> int:
+    path = args.file or args.data_dir / "companyfacts.zip"
+    if args.file and args.refresh:
+        raise CliError("Pass --file or --refresh, not both")
+    if args.file and not path.is_file():
+        raise CliError(f"No such file: {path}")
+    with _db(args.db, need_data=True) as conn:
+        if args.refresh or not path.is_file():
+            client = sec.SecClient(sec.user_agent(args.user_agent))
+            print("Downloading companyfacts.zip from sec.gov (over 1 GB) ...", flush=True)
+            path = sec.download_bulk(client, sec.COMPANYFACTS_URL, args.data_dir)
+        elif not args.file:
+            print(f"Using {path}, downloaded earlier. Pass --refresh for a new one.")
+        result = financials.load_financials(conn, path)
+    print(f"Loaded {result.figures:,} annual figures of {result.companies:,} companies")
+    if result.without:
+        print(f"No such figures: {result.without:,} companies")
+    if result.missing:
+        print(f"Not in the file: {result.missing:,} companies")
+    if result.unreadable:
+        print(f"Not readable:    {result.unreadable:,} companies, left without figures")
+    return 0
+
+
 def cmd_stats(args: argparse.Namespace) -> int:
     with _db(args.db) as conn:
         stats = store.stats(conn)
@@ -284,6 +317,7 @@ def cmd_show(args: argparse.Namespace) -> int:
         check = store.PriceCheck(conn)
         offerings = formd.describe(conn, entity.cik)
         profile = companies.profile(conn, entity)
+        annual = list(financials.describe(conn, entity.cik))
 
     print(entity.label())
     print(f"{entity.kind}, SEC CIK {entity.cik}, {entity.edgar_url}")
@@ -291,6 +325,8 @@ def cmd_show(args: argparse.Namespace) -> int:
         print(f"Name as filed: {entity.name}")
     if profile:
         _print_profile(profile)
+    for line in annual:
+        print(line)
     for heading, direction in (("Insiders", "insider"), ("Insider of", "insider_of")):
         rows = [link for link in links if link.direction == direction]
         if rows:

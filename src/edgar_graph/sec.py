@@ -34,6 +34,7 @@ class Dataset:
 
 INSIDERS = Dataset(DATASET_PAGE, KNOWN_FOLDERS, "form345", "insider data")
 SUBMISSIONS_URL = "https://www.sec.gov/Archives/edgar/daily-index/bulkdata/submissions.zip"
+COMPANYFACTS_URL = "https://www.sec.gov/Archives/edgar/daily-index/xbrl/companyfacts.zip"
 MIN_INTERVAL = 0.15  # seconds between requests: under 7 a second; the SEC allows 10
 
 _QUARTER = re.compile(r"^(\d{4})q([1-4])$")
@@ -175,17 +176,20 @@ def download_quarter(
 
 def download_submissions(client: SecClient, dest_dir: Path) -> Path:
     """Download tonight's submissions.zip (over 1 GB), replacing any earlier one when complete."""
-    dest = dest_dir / "submissions.zip"
+    return download_bulk(client, SUBMISSIONS_URL, dest_dir)
+
+
+def download_bulk(client: SecClient, url: str, dest_dir: Path) -> Path:
+    """Stream a nightly bulk zip to dest_dir, replacing any earlier one when complete."""
+    dest = dest_dir / url.rpartition("/")[2]
     dest_dir.mkdir(parents=True, exist_ok=True)
     partial = dest.with_suffix(".part")
     try:
         with partial.open("w+b") as file:
-            client.get(SUBMISSIONS_URL, sink=file)
+            client.get(url, sink=file)
             file.seek(0)
             if file.read(2) != b"PK":
-                raise SecError(
-                    f"sec.gov sent something other than a zip file for {SUBMISSIONS_URL}"
-                )
+                raise SecError(f"sec.gov sent something other than a zip file for {url}")
         partial.replace(dest)
     finally:
         partial.unlink(missing_ok=True)

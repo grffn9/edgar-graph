@@ -6,6 +6,8 @@ members and more than a gigabyte. Python's `zipfile` builds an object for every 
 the first can be read (about 500 MB for a million), so this walks the zip's directory as a
 stream instead and only unpacks the members asked for.
 
+`companyfacts.zip` (financials.py) names its members the same way, so this reads it too.
+
 A main file holds the company's details, with its latest filings as parallel arrays under
 `filings.recent`. An overflow file is just those arrays, at the top level.
 """
@@ -74,7 +76,9 @@ def read_submissions(
     except struct.error as err:
         raise DatasetError(f"{path.name} is damaged or cut short") from err
     if not seen:
-        raise DatasetError(f"{path.name} isn't the SEC's submissions file: no CIK files in it")
+        raise DatasetError(
+            f"{path.name} isn't one of the SEC's bulk company files: no CIK files in it"
+        )
 
 
 def _entries(file: BinaryIO, path: Path) -> Iterator[_Entry]:

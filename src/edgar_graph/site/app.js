@@ -347,6 +347,7 @@
         ),
       ),
       companyDetails(e.profile),
+      annualFigures(e.financials),
       connections(e),
       insiders.length
         ? section(
@@ -406,6 +407,50 @@
       "Company details",
       "From the SEC's own record of the company, not from insider filings. Dates are the ones the SEC gives for each name.",
       factTable(rows),
+    );
+  }
+
+  // ---------- annual figures (from the SEC's company facts file) ----------
+
+  function annualFigures(rows) {
+    if (!rows) return null;
+    const amount = (value, unit) => `${fmtShares.format(value)} ${unit}`;
+    const source = (f) => external(f.url, `Form ${f.form}`, `SEC filing ${f.acc}`);
+    const head = [["Figure"], ["Period"], ["Amount", "num"], ["Source"], ["Notes"]];
+    return section(
+      "Annual figures",
+      "From the company's annual reports, as filed. Each number comes from the latest report that gives it. " +
+        "Companies label these figures differently, so the label each one used is shown under its name.",
+      el(
+        "div",
+        { class: "table-wrap" },
+        el(
+          "table",
+          {},
+          el("thead", {}, el("tr", {}, head.map(([title, cls]) => el("th", { scope: "col", class: cls }, title)))),
+          el(
+            "tbody",
+            {},
+            rows.map((f) =>
+              el(
+                "tr",
+                {},
+                el("td", {}, f.label, el("div", { class: "muted small" }, f.tag)),
+                el("td", {}, f.start ? `${f.start} to ${f.end}` : f.end),
+                el("td", { class: "num" }, amount(f.value, f.unit)),
+                el("td", {}, `${f.filed} · `, source(f)),
+                el(
+                  "td",
+                  {},
+                  f.earlier
+                    ? [`An earlier filing gave ${amount(f.earlier.value, f.unit)} (${f.earlier.filed} · `, source(f.earlier), ")"]
+                    : "",
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
     );
   }
 
@@ -682,6 +727,14 @@
           "A company's industry, listed tickers and former names, where shown, come from the SEC's nightly bulk file of ",
           external("https://www.sec.gov/search-filings/edgar-application-programming-interfaces", "company submissions"),
           ". The industry is the Standard Industrial Classification (SIC) code the SEC lists for the company.",
+        ),
+        el(
+          "p",
+          {},
+          "Annual revenue, net income and shares outstanding, where shown, come from the SEC's nightly bulk file of " +
+            "the XBRL data in annual reports. Quarterly reports are not used. Share counts are for the date shown and " +
+            "are not adjusted for later stock splits. Two companies' revenue may not be measured the same way, and " +
+            "a figure is left out when a company reports no total for it.",
         ),
         downloads,
         el("h2", {}, "Reading the tables"),

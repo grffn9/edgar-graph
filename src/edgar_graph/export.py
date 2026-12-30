@@ -9,7 +9,7 @@ from importlib.resources import files
 from pathlib import Path
 from typing import Any
 
-from edgar_graph import codes, companies, formd, rss, store
+from edgar_graph import codes, companies, financials, formd, rss, store
 
 APP_FILES = ("index.html", "app.js", "style.css")
 TRADES_PER_ENTITY = 300
@@ -91,6 +91,7 @@ def entity_json(
             "edges": [list(edge) for edge in hood.edges],
             "left_out": hood.left_out,
         },
+        **financials.page_json(conn, entity.cik),
         **formd.page_json(conn, entity.cik),
     }
 
