@@ -48,7 +48,7 @@ Transactions (10 most recent of 23)
 
 The site adds search, a page for every company, person and fund (a connections map, roles, up to 300 of the latest transactions, each with its sec.gov link, and any private offerings, company events and company details you've loaded), a home page with the largest purchases and sales and the directors on the most boards, and an About page that explains the method and every transaction code.
 
-Version 1 covers Forms 3, 4 and 5, loaded from the SEC's quarterly [insider transactions data sets](https://www.sec.gov/data-research/sec-markets-data/insider-transactions-data-sets), which go back to 2006q1. Three optional commands add private fundraises from the SEC's [Form D data sets](https://www.sec.gov/data-research/sec-markets-data/form-d-data-sets), each company's industry, listed tickers and former names from its bulk submissions file, and events companies reported on Form 8-K from that same file. [docs/roadmap.md](docs/roadmap.md) covers what comes next: ownership filings (13D/13G, 13F) and links to public officials.
+Version 1 covers Forms 3, 4 and 5, loaded from the SEC's quarterly [insider transactions data sets](https://www.sec.gov/data-research/sec-markets-data/insider-transactions-data-sets), which go back to 2006q1. Optional commands add private fundraises from the SEC's [Form D data sets](https://www.sec.gov/data-research/sec-markets-data/form-d-data-sets), each company's industry, listed tickers and former names from its bulk submissions file, events companies reported on Form 8-K from that same file, and annual revenue, net income and shares outstanding from its XBRL company facts file. [docs/roadmap.md](docs/roadmap.md) covers what comes next: ownership filings (13D/13G, 13F) and links to public officials.
 
 ## Install
 
@@ -102,6 +102,15 @@ uv run edgar-graph events            # reuses data/raw/submissions.zip, or downl
 
 This reads the item numbers in each 8-K's metadata, not its text, and keeps five of them: bankruptcy or receivership (1.03), completed acquisitions and disposals (2.01), changes of auditor (4.01), earlier financial statements that should no longer be relied on (4.02), and changes in directors, officers or officer pay (5.02). A company's page then lists them by date among its transactions. Like `companies`, it covers the companies in the graph at that moment, and running it again replaces what was loaded.
 
+Optionally add each company's annual revenue, net income and shares outstanding, from the SEC's nightly bulk file of XBRL facts:
+
+```bash
+uv run edgar-graph financials            # downloads companyfacts.zip (over 1 GB) to data/raw/ once
+uv run edgar-graph financials --refresh  # downloads tonight's copy instead of reusing that one
+```
+
+Like `companies`, it covers the companies in the graph at that moment.
+
 Look up a company, person or fund by ticker, CIK or name:
 
 ```bash
@@ -127,7 +136,7 @@ uv run edgar-graph downloads public
 
 This writes `public/downloads/`: a dated SQLite file, a CSV of each table, and a README that describes every column, the loaded period and the known limits. The site's About page links them once they exist. Run it again after loading more data; earlier days' files stay until you delete them.
 
-Only the tables and columns in the `PUBLISHED` list in `downloads.py` are written: `entity`, `filing`, `role`, `txn` and `link`, plus `formd_filing` and `formd_issuer` once Form D data is loaded, `company_detail`, `company_listing` and `former_name` once company details are, and `company_event` once events are. To publish another table, describe it as a `Table` and add it to that list. Free text typed by filers (remarks, officer titles, security names) and the people named on Form D notices are left out.
+Only the tables and columns in the `PUBLISHED` list in `downloads.py` are written: `entity`, `filing`, `role`, `txn` and `link`, plus `formd_filing` and `formd_issuer` once Form D data is loaded, `company_detail`, `company_listing` and `former_name` once company details are, `company_event` once events are, and `financial` once annual figures are. To publish another table, describe it as a `Table` and add it to that list. Free text typed by filers (remarks, officer titles, security names) and the people named on Form D notices are left out.
 
 ## Publish
 
@@ -153,6 +162,7 @@ A feed covers insider filings (Forms 3, 4 and 5), not Form D notices. Each feed 
 | `submissions.py` | Streams the SEC's bulk `submissions.zip`, one company file at a time, without holding the file list in memory |
 | `companies.py` | Picks former names, listed tickers and industry out of it for companies in the graph, and searches former names |
 | `events.py` | Picks a few Form 8-K item numbers out of the same file as dated company events |
+| `financials.py` | Picks annual revenue, net income and shares outstanding out of the SEC's bulk `companyfacts.zip` for companies in the graph |
 | `store.py` | Schema and graph queries: links, transactions, two-hop neighborhoods, directors on several boards, largest trades, price check |
 | `names.py` | Readable names ("COOK TIMOTHY D" becomes "Timothy D Cook"), person or organization guess, ticker cleanup |
 | `export.py` | Writes the site: the app files plus one JSON file per entity |
@@ -160,7 +170,7 @@ A feed covers insider filings (Forms 3, 4 and 5), not Form D notices. Each feed 
 | `downloads.py` | Writes the dated SQLite and CSV files from an explicit list of tables and columns |
 | `site/` | `index.html`, `app.js`, `style.css`, with no frameworks and no CDNs |
 
-The graph: entities (company, person, organization) keyed by the SEC's CIK, filings, per-filing roles (director, officer, 10% owner, other), transactions, and a `link` table that rolls roles up per insider and company with first and last filing dates. Form D notices, company details and company events sit in their own tables and add no links. `data/edgar-graph.db` is ordinary SQLite, so any SQLite tool can query it.
+The graph: entities (company, person, organization) keyed by the SEC's CIK, filings, per-filing roles (director, officer, 10% owner, other), transactions, and a `link` table that rolls roles up per insider and company with first and last filing dates. Form D notices, company details, company events and annual figures sit in their own tables and add no links. `data/edgar-graph.db` is ordinary SQLite, so any SQLite tool can query it.
 
 ## Accuracy and privacy
 
@@ -169,6 +179,9 @@ The graph: entities (company, person, organization) keyed by the SEC's CIK, fili
 - Prices are typed by hand, so the largest-trade lists only include trades priced within 3× of the median price reported by at least three other filers at the same company. Each member of a joint filing counts as a filer, so this catches typing errors but isn't independent confirmation. Trades outside that range are marked "unusual price". Trades at one company with the same date, shares and price are listed once, with every filer. That is usually one block reported several times, but two separate identical trades would merge too.
 - Industry, listed tickers and former names are the SEC's own record of a company. Only companies' entries are read, never those of people or funds. A former name that differs from the current one only in case or punctuation is stored but not shown. `show` accepts an old name only if one company alone has used it; `search` lists them all.
 - A company event is an item number from an 8-K's metadata, dated by the event date the filer gave (or the filing date if there is none). An item can cover several things: 5.02 includes departures, appointments and pay arrangements, and the number doesn't say which. Events and transactions are listed together by date only, and nothing presents one as the cause of the other. Amendments (8-K/A) are labeled and listed as well as the original. 8-Ks from before 23 August 2004 used other item numbers and are left out. The reader follows the documented layout of the submissions file and has been tested on invented files, not yet on the real one.
+- Annual figures come only from annual reports (10-K, 10-KT, 20-F, 40-F and their amendments) and cover about a year, because a 10-Q mixes three-month and year-to-date numbers. Each keeps its period, unit, XBRL tag and filing. The latest filing that gives a figure is shown, with a note when an earlier filing gave a different number under the same tag. Different numbers aren't called errors: a sold business or a new accounting rule changes past years too.
+- Companies tag the same figure differently, so `financials.py` has an ordered list of tags for each. The first one a filing uses is taken, and tags are never added up. So revenue isn't measured the same way everywhere, and net income includes minority owners' share at companies that tag only that. Banks that report no total get no revenue figure rather than their fee income alone. Share counts aren't adjusted for later splits, and companies that report each share class separately often have none.
+- The annual figures reader follows public descriptions of the file's layout. It has been tested on invented files, not yet on the real download.
 - Form D notices name executives, directors and promoters, but the data sets give no CIK for them. They are shown as text on the offering, never as people in the graph and never matched to anyone by name, and they are left out of the downloads.
 - Notices of the same fundraise are shown as one offering with the latest notice's facts and links to the earlier ones. Notices are grouped when an amendment names the notice it amends (and they share an issuer), or when one issuer filed identical facts twice. An amendment that names no earlier notice is listed on its own.
 - The Form D reader follows the SEC's published [field reference](https://www.sec.gov/files/Form_D.pdf). It has been tested on invented files in that layout, not yet on a real download.

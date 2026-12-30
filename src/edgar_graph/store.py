@@ -109,6 +109,23 @@ CREATE TABLE IF NOT EXISTS company_event (  -- see events.py; nothing here feeds
     PRIMARY KEY (accession, cik, item)
 );
 CREATE INDEX IF NOT EXISTS company_event_cik ON company_event (cik);
+CREATE TABLE IF NOT EXISTS financial (  -- annual figures: see financials.py
+    cik               INTEGER NOT NULL,
+    figure            TEXT NOT NULL,     -- a key in financials.FIGURES
+    unit              TEXT NOT NULL,     -- a currency code, or 'shares'
+    period_start      TEXT,              -- NULL for a count on one date
+    period_end        TEXT NOT NULL,
+    value             NUMERIC NOT NULL,  -- from the latest filing that gives it
+    tag               TEXT NOT NULL,     -- the XBRL tag it was filed under
+    accession         TEXT NOT NULL,
+    form              TEXT NOT NULL,
+    filed             TEXT NOT NULL,
+    earlier_value     NUMERIC,           -- the last different value from before, if any
+    earlier_accession TEXT,
+    earlier_form      TEXT,
+    earlier_filed     TEXT,
+    PRIMARY KEY (cik, figure, unit, period_end)
+);
 CREATE INDEX IF NOT EXISTS filing_issuer ON filing (issuer_cik);
 CREATE INDEX IF NOT EXISTS filing_quarter ON filing (quarter);
 CREATE INDEX IF NOT EXISTS role_owner ON role (owner_cik);
@@ -197,7 +214,13 @@ DELETE FROM entity WHERE cik NOT IN (SELECT issuer_cik FROM filing)
     AND cik NOT IN (SELECT cik FROM formd_issuer)
 """
 # These only describe entities that are already there, so their rows go when the entity does.
-_DETAIL_TABLES = ("company_detail", "company_listing", "former_name", "company_event")
+_DETAIL_TABLES = (
+    "company_detail",
+    "company_listing",
+    "former_name",
+    "company_event",
+    "financial",
+)
 _REBUILD_LINKS = """
 INSERT INTO link (owner_cik, issuer_cik, director, officer, ten_pct, other, title,
                   first_filed, last_filed, filings)

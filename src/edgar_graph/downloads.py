@@ -147,6 +147,28 @@ COMPANY_EVENT = Table(
     },
     optional=True,
 )
+FINANCIAL = Table(
+    "financial",
+    "One row per company, figure, unit and year, from its annual reports.",
+    {
+        "cik": "The company. Matches entity.cik.",
+        "figure": "revenue, net_income or shares_outstanding.",
+        "unit": "Currency code such as USD, or shares.",
+        "period_start": "First day of the year covered (YYYY-MM-DD). Blank for a share count.",
+        "period_end": "Last day of the year covered, or the date of a share count (YYYY-MM-DD).",
+        "value": "The figure, from the latest annual report that gives it.",
+        "tag": "The XBRL tag the company filed it under. Companies differ in which one they use.",
+        "accession": "The SEC's accession number of the filing that gave the value.",
+        "form": "Form type of that filing, such as 10-K.",
+        "filed": "Date that filing was filed (YYYY-MM-DD).",
+        "earlier_value": "The last different value an earlier annual report gave for the same tag "
+        "and period. Blank when none did.",
+        "earlier_accession": "Accession number of that earlier report.",
+        "earlier_form": "Form type of that earlier report.",
+        "earlier_filed": "Date that earlier report was filed (YYYY-MM-DD).",
+    },
+    optional=True,
+)
 FORMD_FILING = Table(
     "formd_filing",
     "One row per Form D notice of a private offering, including amendments.",
@@ -197,6 +219,7 @@ PUBLISHED: tuple[Table, ...] = (
     COMPANY_LISTING,
     FORMER_NAME,
     COMPANY_EVENT,
+    FINANCIAL,
     FORMD_FILING,
     FORMD_ISSUER,
 )
@@ -224,6 +247,14 @@ EVENT_LIMITS = (
     "An event is the item number a company reported under on Form 8-K. It doesn't say who or what "
     "was involved. An event dated near a transaction is not shown to have anything to do with it.",
     "An amended 8-K (form ending in /A) is listed as well as the one it amends.",
+)
+FINANCIAL_LIMITS = (
+    "Annual figures come from XBRL data in annual reports (10-K, 10-KT, 20-F, 40-F and their "
+    "amendments), never from quarterly reports. Years shorter or longer than usual are left out.",
+    "Companies choose their own XBRL tag, so two companies' revenue or net income may not mean "
+    "the same thing. A blank is left where no listed tag gives a total, as at many banks.",
+    "Share counts are as of the date given and are not adjusted for later stock splits. "
+    "Companies that report each share class separately often have none.",
 )
 
 # A second check behind the allow list, on column names that must never be published.
@@ -297,11 +328,13 @@ def write_downloads(
 
     details = COMPANY_DETAIL in tables
     has_events = COMPANY_EVENT in tables
+    has_figures = FINANCIAL in tables
     limits = [
         *LIMITS,
         *(FORM_D_LIMITS if form_d else ()),
         *(DETAIL_LIMITS if details else ()),
         *(EVENT_LIMITS if has_events else ()),
+        *(FINANCIAL_LIMITS if has_figures else ()),
     ]
     sources = ["SEC insider transactions data sets (Forms 3, 4 and 5)"]
     if form_d:
@@ -310,6 +343,8 @@ def write_downloads(
         sources.append("SEC bulk submissions file (industries, listed tickers, former names)")
     if has_events:
         sources.append("SEC bulk submissions file (item numbers of Form 8-K filings)")
+    if has_figures:
+        sources.append("SEC company facts file (annual figures from XBRL)")
     about = {
         "generated": now.isoformat(timespec="seconds"),
         "quarters": stats["quarters"],

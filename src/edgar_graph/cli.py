@@ -18,6 +18,7 @@ from edgar_graph import (
     downloads,
     events,
     export,
+    financials,
     formd,
     load,
     rss,
@@ -95,6 +96,14 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_download_options(ingest_events)
     ingest_events.set_defaults(handler=cmd_events)
+
+    money = sub.add_parser(
+        "financials", help="add annual revenue, net income and shares outstanding (XBRL)"
+    )
+    money.add_argument("--file", type=Path, help="load a companyfacts.zip you already have")
+    money.add_argument("--refresh", action="store_true", help="download it again (over 1 GB)")
+    _add_download_options(money)
+    money.set_defaults(handler=cmd_financials)
 
     sub.add_parser("stats", help="what's loaded").set_defaults(handler=cmd_stats)
 
@@ -211,9 +220,9 @@ def cmd_ingest_formd(args: argparse.Namespace) -> int:
 
 
 def cmd_companies(args: argparse.Namespace) -> int:
-    _check_submissions_options(args)
+    _check_file_options(args)
     with _db(args.db, need_data=True) as conn:
-        result = companies.load_companies(conn, _submissions_zip(args))
+        result = companies.load_companies(conn, _bulk_zip(args, sec.SUBMISSIONS_URL))
     print(
         f"Loaded details of {result.companies:,} companies, "
         f"with {result.former_names:,} former names"
@@ -226,9 +235,9 @@ def cmd_companies(args: argparse.Namespace) -> int:
 
 
 def cmd_events(args: argparse.Namespace) -> int:
-    _check_submissions_options(args)
+    _check_file_options(args)
     with _db(args.db, need_data=True) as conn:
-        result = events.load_events(conn, _submissions_zip(args))
+        result = events.load_events(conn, _bulk_zip(args, sec.SUBMISSIONS_URL))
     print(f"Loaded events from {result.filings:,} Form 8-Ks of {result.companies:,} companies")
     if result.missing:
         print(f"Not in the file: {result.missing:,} companies")
@@ -237,20 +246,35 @@ def cmd_events(args: argparse.Namespace) -> int:
     return 0
 
 
-def _check_submissions_options(args: argparse.Namespace) -> None:
+def cmd_financials(args: argparse.Namespace) -> int:
+    _check_file_options(args)
+    with _db(args.db, need_data=True) as conn:
+        result = financials.load_financials(conn, _bulk_zip(args, sec.COMPANYFACTS_URL))
+    print(f"Loaded {result.figures:,} annual figures of {result.companies:,} companies")
+    if result.without:
+        print(f"No such figures: {result.without:,} companies")
+    if result.missing:
+        print(f"Not in the file: {result.missing:,} companies")
+    if result.unreadable:
+        print(f"Not readable:    {result.unreadable:,} companies, left without figures")
+    return 0
+
+
+def _check_file_options(args: argparse.Namespace) -> None:
     if args.file and args.refresh:
         raise CliError("Pass --file or --refresh, not both")
     if args.file and not args.file.is_file():
         raise CliError(f"No such file: {args.file}")
 
 
-def _submissions_zip(args: argparse.Namespace) -> Path:
+def _bulk_zip(args: argparse.Namespace, url: str) -> Path:
     """The file named, or the copy in the data folder, downloaded first if need be."""
-    path: Path = args.file or args.data_dir / "submissions.zip"
+    name = url.rpartition("/")[2]
+    path: Path = args.file or args.data_dir / name
     if args.refresh or not path.is_file():
         client = sec.SecClient(sec.user_agent(args.user_agent))
-        print("Downloading submissions.zip from sec.gov (over 1 GB) ...", flush=True)
-        return sec.download_submissions(client, args.data_dir)
+        print(f"Downloading {name} from sec.gov (over 1 GB) ...", flush=True)
+        return sec.download_bulk(client, url, args.data_dir)
     if not args.file:
         print(f"Using {path}, downloaded earlier. Pass --refresh for a new one.")
     return path
@@ -324,6 +348,7 @@ def cmd_show(args: argparse.Namespace) -> int:
         offerings = formd.describe(conn, entity.cik)
         reported = events.describe(conn, entity.cik, args.limit)
         profile = companies.profile(conn, entity)
+        annual = list(financials.describe(conn, entity.cik))
 
     print(entity.label())
     print(f"{entity.kind}, SEC CIK {entity.cik}, {entity.edgar_url}")
@@ -331,6 +356,8 @@ def cmd_show(args: argparse.Namespace) -> int:
         print(f"Name as filed: {entity.name}")
     if profile:
         _print_profile(profile)
+    for line in annual:
+        print(line)
     for heading, direction in (("Insiders", "insider"), ("Insider of", "insider_of")):
         rows = [link for link in links if link.direction == direction]
         if rows:
