@@ -214,8 +214,12 @@ def load_day(
     day: date,
     index_url: str,
     progress: Callable[[int, int], Any] | None = None,
+    rebuild: bool = True,
 ) -> DayResult:
     """Load one day's insider filings.
+
+    Rebuilding links and amendment matches covers the whole graph, so a run of several days passes
+    rebuild=False and calls store.refresh_derived once at the end.
 
     If sec.gov fails partway, what was fetched is kept and the day isn't marked done, so the next
     run fetches only what is missing.
@@ -252,7 +256,10 @@ def load_day(
         conn.executemany("INSERT OR REPLACE INTO skipped VALUES (?, ?, ?)", skipped)
         if failure is None:
             conn.execute("INSERT OR REPLACE INTO daily_log VALUES (?)", (day.isoformat(),))
-        store.rebuild_derived(conn)
+        if rebuild:
+            store.rebuild_derived(conn)
+        elif rows.filings:
+            store.mark_stale(conn)
     if failure is not None:
         raise failure
     return DayResult(day.isoformat(), len(rows.filings), len(rows.trades), len(skipped))

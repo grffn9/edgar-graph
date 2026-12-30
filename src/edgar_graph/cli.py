@@ -163,16 +163,19 @@ def cmd_update(args: argparse.Namespace) -> int:
         if not days:
             print(f"No new daily indexes from {since} to {until}.")
             return 0
-        for day, url in days:
-            print(f"Fetching {day} ...", flush=True)
-            result = daily.load_day(
-                conn, client, day, url, lambda n, total: print(f"  {n:,} of {total:,}", flush=True)
-            )
-            unread = f", {result.skipped:,} could not be read" if result.skipped else ""
-            print(
-                f"Loaded {result.day}: {result.filings:,} filings, "
-                f"{result.transactions:,} transactions{unread}"
-            )
+        try:
+            for day, url in days:
+                print(f"Fetching {day} ...", flush=True)
+                result = daily.load_day(conn, client, day, url, _show_progress, rebuild=False)
+                unread = f", {result.skipped:,} could not be read" if result.skipped else ""
+                print(
+                    f"Loaded {result.day}: {result.filings:,} filings, "
+                    f"{result.transactions:,} transactions{unread}"
+                )
+        finally:  # also when sec.gov or Ctrl+C stops the run; after a kill, store.connect does it
+            if store.is_stale(conn):
+                print("Updating links and amendment matches ...", flush=True)
+                store.refresh_derived(conn)
     return 0
 
 
@@ -323,6 +326,10 @@ def _db(path: Path, create: bool = False, need_data: bool = False) -> Iterator[s
         yield conn
     finally:
         conn.close()
+
+
+def _show_progress(done: int, total: int) -> None:
+    print(f"  {done:,} of {total:,}", flush=True)
 
 
 def _via(hood: store.Neighborhood) -> dict[int, list[str]]:

@@ -16,14 +16,17 @@ Loading that quarter's data set later deletes the daily rows and uses the SEC's 
 | Case | What happens |
 |---|---|
 | Malformed XML, no issuer CIK, no owner CIK, XML entities | Skipped, counted, and recorded in `skipped` with a reason |
+| The run is killed between days | Loaded days are kept. The next command of any kind rebuilds links and amendment matches first |
 | sec.gov stops answering partway | Fetched filings are kept, the day isn't marked done, and the next run fetches the rest |
 | Missing or unreadable numbers and dates | Stored as empty, never as 0 |
 | More than 2 decimals | Rounded to 2, as the data sets do, so both routes give equal prices |
 | Street addresses | Submissions are parsed in memory and never written to disk; address elements are never read |
 
+Links and amendment matches are rebuilt over the whole graph, so a run does it once: after its last day, or when sec.gov or Ctrl+C stops it. Each day's transaction also sets `PRAGMA user_version` to 0, which means "out of date"; the rebuild sets it back. Every command checks it when it opens the graph and rebuilds if needed, so none reads new filings with old links. If you query the file with another SQLite tool during an update or after a kill, check that `PRAGMA user_version` isn't 0.
+
 ## Amended trades
 
-After every load, `superseded` records each trade that a later amendment restates. The amendment must cover the same company and share an owner CIK, and the row must have the same date, code and table, with the same shares or the same price. If the amendment repeats one row exactly, only that row is marked. Otherwise the amended row must have only one candidate in the earlier filing; with several, none is marked. A price of 0 never counts as a match, since grants usually have one.
+After a load, `superseded` records each trade that a later amendment restates. The amendment must cover the same company and share an owner CIK, and the row must have the same date, code and table, with the same shares or the same price. If the amendment repeats one row exactly, only that row is marked. Otherwise the amended row must have only one candidate in the earlier filing; with several, none is marked. A price of 0 never counts as a match, since grants usually have one.
 
 Both rows stay visible. The earlier one is greyed and marked "possibly restated" with a link to the amendment. It is left out of the largest-trade lists and the price check.
 

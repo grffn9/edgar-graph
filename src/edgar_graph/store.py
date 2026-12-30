@@ -19,7 +19,10 @@ from typing import Any
 
 from edgar_graph.names import ticker_symbols
 
-DERIVED_VERSION = 1  # raise it when rebuild_derived changes, so old graphs are recomputed
+# Kept in PRAGMA user_version once link and superseded match the filings. A lower number means they
+# are out of date: 0 after mark_stale, or an older rule. Raise it when rebuild_derived changes.
+DERIVED_VERSION = 1
+BUSY_SECONDS = 300  # a rebuild in another process holds the write lock for as long as it takes
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS entity (
     cik       INTEGER PRIMARY KEY,
@@ -63,7 +66,7 @@ CREATE TABLE IF NOT EXISTS txn (
     ownership    TEXT,
     PRIMARY KEY (accession, derivative, seq)
 );
-CREATE TABLE IF NOT EXISTS link (  -- rebuilt from role + filing after every load
+CREATE TABLE IF NOT EXISTS link (  -- rebuilt from role + filing, see rebuild_derived
     owner_cik   INTEGER NOT NULL,
     issuer_cik  INTEGER NOT NULL,
     director    INTEGER NOT NULL,
@@ -92,7 +95,7 @@ CREATE TABLE IF NOT EXISTS skipped (  -- daily filings that could not be read
     day       TEXT NOT NULL,
     reason    TEXT NOT NULL
 );
-CREATE TABLE IF NOT EXISTS superseded (  -- rebuilt after every load, like link
+CREATE TABLE IF NOT EXISTS superseded (  -- rebuilt together with link
     accession    TEXT NOT NULL,
     derivative   INTEGER NOT NULL,
     seq          INTEGER NOT NULL,
@@ -296,22 +299,42 @@ def filing_url(cik: int, accession: str) -> str:
 def connect(path: str | Path) -> sqlite3.Connection:
     if str(path) != ":memory:":
         Path(path).parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(path)
+    conn = sqlite3.connect(path, timeout=BUSY_SECONDS)
     conn.row_factory = sqlite3.Row
     conn.executescript(SCHEMA)
-    if conn.execute("PRAGMA user_version").fetchone()[0] < DERIVED_VERSION:
-        with conn:  # a graph made under an older matching rule, or an interrupted upgrade
-            conn.execute("BEGIN")
-            rebuild_derived(conn)
-            conn.execute(f"PRAGMA user_version = {DERIVED_VERSION}")
+    refresh_derived(conn)  # an older matching rule, or an update that was killed
     return conn
 
 
+def is_stale(conn: sqlite3.Connection) -> bool:
+    """Whether links and superseded trades still have to be recomputed."""
+    return conn.execute("PRAGMA user_version").fetchone()[0] < DERIVED_VERSION
+
+
+def mark_stale(conn: sqlite3.Connection) -> None:
+    """Record that links and superseded trades are out of date.
+
+    Call it in the transaction that writes the filings, so the two can't be separated by a crash.
+    """
+    conn.execute("PRAGMA user_version = 0")
+
+
+def refresh_derived(conn: sqlite3.Connection) -> None:
+    """Recompute links and superseded trades in one transaction, if they are out of date."""
+    if not is_stale(conn):
+        return
+    with conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if is_stale(conn):  # another process may have done it while this one waited
+            rebuild_derived(conn)
+
+
 def rebuild_derived(conn: sqlite3.Connection) -> None:
-    """Recompute links and superseded trades (call inside a load)."""
+    """Recompute links and superseded trades (call inside a transaction)."""
     rebuild_links(conn)
     conn.execute("DELETE FROM superseded")
     conn.execute(_REBUILD_SUPERSEDED)
+    conn.execute(f"PRAGMA user_version = {DERIVED_VERSION}")
 
 
 def rebuild_links(conn: sqlite3.Connection) -> None:
