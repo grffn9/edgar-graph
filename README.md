@@ -121,6 +121,33 @@ This writes `public/downloads/`: a dated SQLite file, a CSV of each table, and a
 
 Only the tables and columns in the `PUBLISHED` list in `downloads.py` are written: `entity`, `filing`, `role`, `txn` and `link`, plus `formd_filing` and `formd_issuer` once Form D data is loaded, and `company_detail`, `company_listing` and `former_name` once company details are. To publish another table, describe it as a `Table` and add it to that list. Free text typed by filers (remarks, officer titles, security names) and the people named on Form D notices are left out.
 
+### Datasette
+
+[Datasette](https://datasette.io) is a free program that lets people filter the tables and run queries in the browser. To try it on your computer:
+
+```bash
+uv run edgar-graph downloads public
+uv run edgar-graph datasette public
+uvx datasette -i data/datasette/edgar-graph.db -m data/datasette/metadata.json --setting sql_time_limit_ms 5000
+```
+
+Then open http://127.0.0.1:8001/. The setting gives a query 5 seconds instead of 1, which a graph of several years can need. The `datasette` command writes only those two files. The database is a copy of the latest file in `public/downloads/`, so remarks, officer titles, security names and the people named on Form D notices were never in it, and it refuses a file that holds anything off the `PUBLISHED` list. `metadata.json` describes every table and column and holds these example queries:
+
+| Query | Question |
+|---|---|
+| `find` | Which company, person or fund has this name or ticker? |
+| `company_insiders` | Who are a company's insiders? |
+| `company_transactions` | What did a company's insiders report? |
+| `several_boards` | Who is a director of more than one company? |
+| `shared_directors` | Which companies share a director with this one? |
+| `several_buyers` | Where did several insiders buy in the same month? |
+| `sold_half_or_more` | Who sold half or more of a holding? |
+| `private_offerings` | Which private offerings were reported? (once Form D data is loaded) |
+
+None of them ranks trades by dollar value, because prices in the downloads aren't checked. To add a query, add a `Query` to the list in `datasette.py`. Run both commands again after loading more data, and restart Datasette.
+
+Datasette runs on a server, unlike the static site, and no public copy is hosted yet.
+
 ## Publish
 
 `public/` is plain static files, so any static host works: GitHub Pages, Netlify or a storage bucket. One quarter is about 28,000 files and 120 MB. Some free hosts cap the number of files (Cloudflare Pages allows 20,000), so check before loading many quarters.
@@ -149,6 +176,7 @@ A feed covers insider filings (Forms 3, 4 and 5), not Form D notices. Each feed 
 | `export.py` | Writes the site: the app files plus one JSON file per entity |
 | `rss.py` | Writes the optional RSS feeds of recent insider filings |
 | `downloads.py` | Writes the dated SQLite and CSV files from an explicit list of tables and columns |
+| `datasette.py` | Copies the published SQLite file for Datasette, with table descriptions and example queries |
 | `site/` | `index.html`, `app.js`, `style.css`, with no frameworks and no CDNs |
 
 The graph: entities (company, person, organization) keyed by the SEC's CIK, filings, per-filing roles (director, officer, 10% owner, other), transactions, and a `link` table that rolls roles up per insider and company with first and last filing dates. Form D notices and company details sit in their own tables and add no links. `data/edgar-graph.db` is ordinary SQLite, so any SQLite tool can query it.
