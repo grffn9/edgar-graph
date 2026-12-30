@@ -4,7 +4,7 @@ from email.utils import parsedate_to_datetime
 from xml.etree import ElementTree as ET
 
 import pytest
-from conftest import ACME, FUND, GLOBEX, JANE, JOHN, SECRET_ADDRESS
+from conftest import ACME, FUND, GLOBEX, JANE, JOHN, SECRET_ADDRESS, entity_page
 
 from edgar_graph import cli, export, rss, store
 
@@ -21,7 +21,7 @@ def test_no_feeds_unless_the_site_address_is_given(db, tmp_path):
     out = tmp_path / "public"
     result = export.export_site(db, out)
     assert result.feeds == 0 and not (out / "feeds").exists()
-    assert "feed" not in json.loads((out / "data" / "e" / f"{ACME}.json").read_text("utf-8"))
+    assert "feed" not in entity_page(out, ACME)
 
 
 def test_company_feed_lists_filings_with_amendment_labels_and_sources(db, tmp_path):
@@ -82,7 +82,9 @@ def test_limit_keeps_the_entities_with_the_most_recent_filings(db, tmp_path):
     # Three filings each; ACME's latest is newer.
     assert rss.busiest(db, 2) == [ACME, GLOBEX]
     assert {p.name for p in (out / "feeds").iterdir()} == {f"{ACME}.xml", f"{GLOBEX}.xml"}
-    pages = {int(p.stem): json.loads(p.read_text("utf-8")) for p in (out / "data/e").iterdir()}
+    shards = [json.loads(p.read_text("utf-8")) for p in (out / "data/e").iterdir()]
+    pages = {int(cik): page for shard in shards for cik, page in shard.items()}
+    assert len(pages) == result.entities
     assert {cik: page["feed"] for cik, page in pages.items() if "feed" in page} == {
         ACME: f"feeds/{ACME}.xml",
         GLOBEX: f"feeds/{GLOBEX}.xml",

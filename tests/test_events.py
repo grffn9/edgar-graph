@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 
 import pytest
-from conftest import ACME, GLOBEX, JANE
+from conftest import ACME, GLOBEX, JANE, entity_page
 from test_companies import submission, write_submissions
 
 from edgar_graph import events, export, load, store
@@ -140,7 +140,7 @@ def test_export_puts_events_on_the_company_page_only(loaded, tmp_path, monkeypat
     def read(name: str):
         return json.loads((out / "data" / name).read_text(encoding="utf-8"))
 
-    page = read(f"e/{ACME}.json")
+    page = entity_page(out, ACME)
     assert [(e["date"], e["filed"], e["items"]) for e in page["events"]] == [
         ("2026-08-03", "2026-08-20", ["5.02"]),
         ("2026-08-03", "2026-08-07", ["2.01", "5.02"]),
@@ -148,7 +148,7 @@ def test_export_puts_events_on_the_company_page_only(loaded, tmp_path, monkeypat
     ]
     assert page["events_total"] == 4
     assert all(e["url"].startswith("https://www.sec.gov/Archives/") for e in page["events"])
-    assert "events" not in read(f"e/{JANE}.json") and "events" not in read(f"e/{GLOBEX}.json")
+    assert "events" not in entity_page(out, JANE) and "events" not in entity_page(out, GLOBEX)
     meta = read("meta.json")["events"]
     assert meta["filings"] == 4 and set(meta["items"]) == {"1.03", "2.01", "4.01", "4.02", "5.02"}
 

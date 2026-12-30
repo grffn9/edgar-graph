@@ -7,7 +7,7 @@ import urllib.error
 from datetime import date
 
 import pytest
-from conftest import ACME, GLOBEX, JANE, SECRET_ADDRESS, write_dataset
+from conftest import ACME, GLOBEX, JANE, SECRET_ADDRESS, entity_page, write_dataset
 from test_sec import FakeResponse
 
 from edgar_graph import daily, export, load, sec, store
@@ -264,7 +264,7 @@ def test_update_command_through_to_the_site(capsys, db_path, tmp_path, monkeypat
     conn = store.connect(db_path)
     export.export_site(conn, out)
     conn.close()
-    page = json.loads((out / "data" / "e" / f"{JANE}.json").read_text(encoding="utf-8"))
+    page = entity_page(out, JANE)
     [old] = [t for t in page["tx"] if t["acc"] == accession(1)]
     assert old["by"] == accession(2) and accession(2) in old["by_url"]
     assert page["tx_restated"] == 1

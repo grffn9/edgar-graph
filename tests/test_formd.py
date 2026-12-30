@@ -4,7 +4,7 @@ import json
 import zipfile
 
 import pytest
-from conftest import ACME, JANE, write_dataset
+from conftest import ACME, JANE, entity_page, write_dataset
 from test_sec import fake_sec
 
 from edgar_graph import export, formd, load, store
@@ -345,7 +345,7 @@ def test_entity_pages_link_each_offering_to_its_filing(db, tmp_path):
     export.export_site(db, out)
 
     def page(cik):
-        return json.loads((out / "data" / "e" / f"{cik}.json").read_text(encoding="utf-8"))
+        return entity_page(out, cik)
 
     startup = page(STARTUP)
     [offering] = startup["offerings"]

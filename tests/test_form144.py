@@ -1,10 +1,9 @@
 """Form 144 notices, tested with invented filings in the layout docs/form-144.md describes."""
 
-import json
 from datetime import date
 
 import pytest
-from conftest import ACME, GLOBEX, JANE, SECRET_ADDRESS, write_dataset
+from conftest import ACME, GLOBEX, JANE, SECRET_ADDRESS, entity_page, write_dataset
 from test_daily import DAY, HEADER, INDEX, accession, fake_day, submission
 
 from edgar_graph import daily, export, form144, load, sec, store
@@ -320,15 +319,14 @@ def test_show_stats_and_site_call_them_proposed_sales(db, db_path, tmp_path, cap
 
     out = tmp_path / "public"
     export.export_site(db, out)
-    pages = out / "data" / "e"
-    page = json.loads((pages / f"{JANE}.json").read_text(encoding="utf-8"))
+    page = entity_page(out, JANE)
     assert page["notices_total"] == 2 and page["tx_total"] == 3
     old = page["notices"][1]
     assert old["by"] == accession(2) and accession(2) in old["by_url"]
     assert old["lines"] == [
         {"security": "Common", "units": 500, "value": 6250, "date": "2026-10-05"}
     ]
-    assert "notices" not in json.loads((pages / f"{GLOBEX}.json").read_text(encoding="utf-8"))
+    assert "notices" not in entity_page(out, GLOBEX)
     assert dict(store.search(db, "Doe Jane"))[store.get_entity(db, JANE)] == 4
     assert store.activity(db)[JANE] == 4
 

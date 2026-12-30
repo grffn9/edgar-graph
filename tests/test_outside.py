@@ -10,7 +10,7 @@ import zipfile
 from pathlib import Path
 
 import pytest
-from conftest import ACME, FUND, GLOBEX, JANE, JOHN, RICHARD
+from conftest import ACME, FUND, GLOBEX, JANE, JOHN, RICHARD, entity_page
 
 from edgar_graph import export, outside, sec, store
 from edgar_graph.cli import main
@@ -242,14 +242,14 @@ def test_parents_go_when_the_lei_or_the_company_does(loaded, tmp_path):
 def test_export_marks_the_facts_and_links_their_source(loaded, tmp_path):
     export.export_site(loaded, tmp_path / "public")
     data = tmp_path / "public" / "data"
-    page = json.loads((data / "e" / f"{ACME}.json").read_text(encoding="utf-8"))["outside"]
+    page = entity_page(tmp_path / "public", ACME)["outside"]
     assert page["item"] == ["Q1", "https://www.wikidata.org/wiki/Q1"]
     assert page["lei"] == [ACME_LEI, f"https://search.gleif.org/#/record/{ACME_LEI}"]
     assert [parent["ent"] for parent in page["parents"]] == [
         [GLOBEX, "Globex Inc.", "company", "GLBX"],
         None,
     ]
-    fund = json.loads((data / "e" / f"{FUND}.json").read_text(encoding="utf-8"))
+    fund = entity_page(tmp_path / "public", FUND)
     assert fund["outside"] is None
     meta = json.loads((data / "meta.json").read_text(encoding="utf-8"))
     assert set(meta["outside"]) == {"wikidata", "gleif"}

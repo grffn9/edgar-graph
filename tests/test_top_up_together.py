@@ -4,11 +4,10 @@ Each is tested on its own elsewhere. Here they share one graph: the as-of date, 
 entities, the feeds and the wording that says what is loaded.
 """
 
-import json
 from datetime import date
 
 import pytest
-from conftest import ACME, JANE, write_dataset
+from conftest import ACME, JANE, entity_page, write_dataset
 from test_as_of import pages  # noqa: F401
 from test_daily import accession as acc
 from test_daily import submission, trade
@@ -197,7 +196,7 @@ def test_about_and_stats_say_which_days_are_loaded(pages, capsys, graph, db_path
 
 def test_exported_marks_carry_the_date_the_site_filters_on(graph, tmp_path):
     export.export_site(graph, tmp_path)
-    page = json.loads((tmp_path / "data" / "e" / f"{JANE}.json").read_text(encoding="utf-8"))
+    page = entity_page(tmp_path, JANE)
     for row in (*page["tx"], *page["notices"]):
         for mark in ("by", "am"):
             assert (mark in row) == (f"{mark}_filed" in row), row["acc"]

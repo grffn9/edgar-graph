@@ -1,11 +1,16 @@
-"""Write the public site: the static app plus one JSON file per company, person or fund."""
+"""Write the public site: the static app plus JSON files, each holding a few entities' pages.
+
+One file per entity would pass the 20,000 files some hosts allow with a single quarter. So the
+pages are spread over at most SHARDS files by CIK, however many quarters are loaded.
+"""
 
 import json
 import sqlite3
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from importlib.resources import files
+from itertools import groupby
 from pathlib import Path
 from typing import Any
 
@@ -14,6 +19,11 @@ from edgar_graph import codes, companies, events, financials, form144, formd, ou
 APP_FILES = ("index.html", "app.js", "style.css")
 TRADES_PER_ENTITY = 300
 FEED_SIZE = 25
+# An entity's page is in data/e/<CIK % SHARDS>.json. That keeps each entity in the same file from
+# one export to the next, and leaves half of a 20,000-file limit for feeds and downloads. Fewer
+# files would mean larger ones: with one quarter loaded, a page view downloads about 10 KB
+# (compressed) from 2,000 files and 3 KB from 10,000.
+SHARDS = 10_000
 
 
 @dataclass(frozen=True)
@@ -120,7 +130,26 @@ class _Writer:
         self.bytes += len(data)
 
     def json(self, path: Path, value: Any) -> None:
-        self.raw(path, json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode())
+        self.raw(path, _compact(value))
+
+    def shard(self, path: Path, pages: Iterable[tuple[int, dict[str, Any]]]) -> None:
+        """Write one JSON object of pages by CIK, holding one page in memory at a time."""
+        with path.open("wb") as file:
+            size = file.write(b"{")
+            for i, (cik, page) in enumerate(pages):
+                size += file.write(b'%s"%d":' % (b"," if i else b"", cik) + _compact(page))
+            size += file.write(b"}")
+        self.files += 1
+        self.bytes += size
+
+
+def _compact(value: Any) -> bytes:
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode()
+
+
+def shard_of(cik: int) -> int:
+    """The number of the file in data/e/ that holds this entity's page."""
+    return cik % SHARDS
 
 
 def export_site(
@@ -130,7 +159,7 @@ def export_site(
     site_url: str | None = None,
     max_feeds: int = rss.DEFAULT_FEEDS,
 ) -> ExportResult:
-    """Write index.html, app.js, style.css and data/ (meta, search index, feed, entities).
+    """Write index.html, app.js, style.css and data/ (meta, search index, feed, entity pages).
 
     With `site_url`, the site's public address, also write RSS feeds for at most `max_feeds`
     entities.
@@ -147,6 +176,7 @@ def export_site(
     generated = datetime.now(UTC).isoformat(timespec="seconds")
     meta = {
         "generated": generated,
+        "shards": SHARDS,  # app.js needs it to find an entity's file
         **store.stats(conn),
         "formd": formd.stats(conn),
         "events": events.stats(conn),
@@ -180,15 +210,25 @@ def export_site(
         },
     )
     feeds = rss.write_feeds(conn, out_dir, base, max_feeds, check, writer.raw)
-    for done, entity in enumerate(entities, start=1):
-        content = entity_json(conn, entity, check)
-        if entity.cik in feeds:
-            content["feed"] = rss.path_of(entity.cik)
-        writer.json(data_dir / "e" / f"{entity.cik}.json", content)
-        if progress and (done % 5000 == 0 or done == len(entities)):
-            progress(done, len(entities))
-    # A re-export must not leave pages for entities that are no longer in the graph.
-    current = {f"{entity.cik}.json" for entity in entities}
+    done = 0
+
+    def pages(group: Iterable[store.Entity]) -> Iterator[tuple[int, dict[str, Any]]]:
+        nonlocal done
+        for entity in group:
+            content = entity_json(conn, entity, check)
+            if entity.cik in feeds:
+                content["feed"] = rss.path_of(entity.cik)
+            yield entity.cik, content
+            done += 1
+            if progress and (done % 5000 == 0 or done == len(entities)):
+                progress(done, len(entities))
+
+    current = set()
+    entities.sort(key=lambda entity: (shard_of(entity.cik), entity.cik))
+    for shard, group in groupby(entities, key=lambda entity: shard_of(entity.cik)):
+        current.add(f"{shard}.json")
+        writer.shard(data_dir / "e" / f"{shard}.json", pages(group))
+    # A re-export must not leave files whose entities are no longer in the graph.
     for page in (data_dir / "e").glob("*.json"):
         if page.stem.isdigit() and page.name not in current:
             page.unlink()
