@@ -14,7 +14,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from edgar_graph import store
+from edgar_graph import formd, store
 
 FOLDER = "downloads"
 MANIFEST = "index.json"  # what the site reads to know which files to link
@@ -28,6 +28,7 @@ class Table:
     name: str
     about: str
     columns: dict[str, str]
+    optional: bool = False  # left out of a build while empty, because its source is optional
 
 
 ENTITY = Table(
@@ -37,7 +38,8 @@ ENTITY = Table(
         "cik": "The SEC's ID for this filer (CIK). The only identity used.",
         "name": "Name as filed.",
         "display": "Readable name generated from the filed name. A heuristic.",
-        "kind": "company, person or organization. Person or organization is guessed from the name.",
+        "kind": "company, person or organization. For insiders, person or organization "
+        "is guessed from the name. A Form D issuer that is a fund is an organization.",
         "ticker": "Trading symbol as typed in the filing, tidied. Blank when none was given.",
         "name_seen": "Filing date the name was last seen (YYYY-MM-DD).",
     },
@@ -99,15 +101,88 @@ LINK = Table(
     },
 )
 
+COMPANY_DETAIL = Table(
+    "company_detail",
+    "One row per company found in the SEC's bulk submissions file.",
+    {
+        "cik": "The company. Matches entity.cik.",
+        "sic": "Standard Industrial Classification code the SEC lists for the company.",
+        "industry": "The SEC's description of that code.",
+    },
+    optional=True,
+)
+COMPANY_LISTING = Table(
+    "company_listing",
+    "One row per ticker the SEC lists for a company.",
+    {
+        "cik": "The company. Matches entity.cik.",
+        "ticker": "Trading symbol.",
+        "exchange": "Where it is listed. Blank when the SEC gives none.",
+    },
+    optional=True,
+)
+FORMER_NAME = Table(
+    "former_name",
+    "One row per former name of a company. Never of a person or fund.",
+    {
+        "cik": "The company. Matches entity.cik.",
+        "name": "Former name. It can differ from the current one only in case or punctuation.",
+        "first": "First date the SEC gives for the name (YYYY-MM-DD).",
+        "last": "Last date the SEC gives for the name (YYYY-MM-DD).",
+    },
+    optional=True,
+)
+FORMD_FILING = Table(
+    "formd_filing",
+    "One row per Form D notice of a private offering, including amendments.",
+    {
+        "accession": "The SEC's accession number, which identifies the notice on sec.gov.",
+        "form": "Form type: D, or D/A for an amendment.",
+        "filed": "Date filed (YYYY-MM-DD).",
+        "previous": "Accession number of the notice an amendment says it amends.",
+        "offering": "Accession number of the first loaded notice of the same fundraise. Notices "
+        "that share it are versions of one offering.",
+        "issuer_cik": "The primary issuer. Matches entity.cik.",
+        "industry": "Industry group ticked on the form.",
+        "fund_type": "Kind of fund, for a pooled investment fund.",
+        "securities": "Types of securities offered, separated by semicolons.",
+        "exemptions": "Codes of the exemptions claimed, as filed. 06b is Rule 506(b).",
+        "first_sale": "Date of the first sale (YYYY-MM-DD).",
+        "yet_to_occur": "1 if the first sale had yet to occur, else 0.",
+        "amount": "Total offering amount in US dollars. Blank when indefinite or not given.",
+        "indefinite": "1 if the total offering amount is indefinite, else 0.",
+        "sold": "Total amount sold so far in US dollars.",
+        "minimum": "Minimum investment accepted from an outside investor in US dollars.",
+        "investors": "Number of investors so far.",
+        "quarter": "The quarterly Form D data set the notice was loaded from.",
+    },
+    optional=True,
+)
+FORMD_ISSUER = Table(
+    "formd_issuer",
+    "One row per issuer named on a Form D notice. A joint notice has several.",
+    {
+        "accession": "Matches formd_filing.accession.",
+        "cik": "The issuer. Matches entity.cik.",
+    },
+    optional=True,
+)
+
 # The allow list: add a Table here to publish it, remove it to stop. Left out on purpose are
 # filing.remarks, role.title, link.title and txn.security, which are free text typed by filers
-# and could hold anything, and load_log, which holds the names of local files.
+# and could hold anything; formd_person, which names people the SEC gives no ID for, with notes
+# typed by filers; and load_log and formd_load, which hold the names of local files.
 PUBLISHED: tuple[Table, ...] = (
     ENTITY,
     FILING,
     ROLE,
     TXN,
     LINK,
+    COMPANY_DETAIL,
+    COMPANY_LISTING,
+    FORMER_NAME,
+    FORMD_FILING,
+    FORMD_ISSUER,
 )
 
 LIMITS = (
@@ -120,6 +195,15 @@ LIMITS = (
     "Street addresses, CUSIPs, remarks, footnotes, officer titles and security names are left out.",
     "Nothing here is investment advice.",
 )
+FORM_D_LIMITS = (
+    "A Form D amendment is listed as well as the notice it amends. To count each fundraise once, "
+    "keep only the latest notice for each value of formd_filing.offering.",
+    "The people a Form D notice names are left out: the SEC's data gives no ID for them.",
+)
+DETAIL_LIMITS = (
+    "Industries, listed tickers and former names are the SEC's record of a company on the day "
+    "they were loaded, not on the date of any filing.",
+)
 
 # A second check behind the allow list, on column names that must never be published.
 _REFUSED = re.compile(
@@ -127,6 +211,7 @@ _REFUSED = re.compile(
     r"|remark|footnote|comment|narrative|explanation|phone|email",
     re.IGNORECASE,
 )
+_REFUSED_TABLES = frozenset({"formd_person"})
 
 
 class DownloadError(ValueError):
@@ -143,6 +228,8 @@ class DownloadResult:
 def check_tables(conn: sqlite3.Connection, tables: tuple[Table, ...]) -> None:
     """Refuse private columns, and columns or tables the graph doesn't have."""
     for table in tables:
+        if table.name in _REFUSED_TABLES:
+            raise DownloadError(f"{table.name} must not be published")
         have = {row[1] for row in conn.execute(f'PRAGMA table_info("{table.name}")')}
         if not have:
             raise DownloadError(f"There is no table named {table.name} to publish")
@@ -160,7 +247,8 @@ def write_downloads(
 ) -> DownloadResult:
     """Write the files to <site_dir>/downloads, plus the index.json the site links them from.
 
-    Building again on the same day replaces that day's files. Earlier days' files are kept.
+    Optional tables that hold nothing yet are left out. Building again on the same day replaces
+    that day's files. Earlier days' files are kept.
     """
     check_tables(conn, tables)
     now = datetime.now(UTC)
@@ -175,7 +263,9 @@ def write_downloads(
     database = out_dir / f"{stem}.sqlite"
     conn.execute("BEGIN")  # one snapshot, even if a load runs meanwhile
     try:
+        tables = tuple(t for t in tables if not t.optional or _has_rows(conn, t))
         stats = store.stats(conn)
+        form_d = formd.stats(conn) if FORMD_FILING in tables else {}
         with closing(sqlite3.connect(database)) as target:
             rows = {
                 t.name: _copy(conn, target, t, out_dir / f"{stem}-{t.name}.csv") for t in tables
@@ -184,13 +274,24 @@ def write_downloads(
     finally:
         conn.rollback()
 
+    details = COMPANY_DETAIL in tables
+    limits = [*LIMITS, *(FORM_D_LIMITS if form_d else ()), *(DETAIL_LIMITS if details else ())]
+    sources = ["SEC insider transactions data sets (Forms 3, 4 and 5)"]
+    if form_d:
+        sources.append("SEC Form D data sets")
+    if details:
+        sources.append("SEC bulk submissions file (industries, listed tickers, former names)")
     about = {
         "generated": now.isoformat(timespec="seconds"),
         "quarters": stats["quarters"],
         "first_filed": stats["first_filed"],
         "last_filed": stats["last_filed"],
+        "form_d": {key: form_d[key] for key in ("quarters", "first_filed", "last_filed")}
+        if form_d
+        else None,
+        "sources": sources,
         "license": LICENSE,
-        "limits": list(LIMITS),
+        "limits": limits,
     }
     readme = out_dir / f"{stem}-README.txt"
     readme.write_text(_readme(about, tables, rows), encoding="utf-8")
@@ -212,6 +313,10 @@ def write_downloads(
     (out_dir / MANIFEST).write_text(json.dumps(manifest, ensure_ascii=False), encoding="utf-8")
     written = (database, *(out_dir / f"{stem}-{t.name}.csv" for t in tables), readme)
     return DownloadResult(out_dir, written, sum(path.stat().st_size for path in written))
+
+
+def _has_rows(conn: sqlite3.Connection, table: Table) -> bool:
+    return conn.execute(f'SELECT 1 FROM "{table.name}" LIMIT 1').fetchone() is not None
 
 
 def _copy(
@@ -248,14 +353,21 @@ def _file(path: Path) -> dict[str, Any]:
     return {"name": path.name, "bytes": path.stat().st_size}
 
 
+def _period(loaded: dict[str, Any]) -> str:
+    quarters = ", ".join(loaded["quarters"])
+    return f"{quarters}, filed {loaded['first_filed']} to {loaded['last_filed']}"
+
+
 def _readme(about: dict[str, Any], tables: tuple[Table, ...], rows: dict[str, int]) -> str:
+    form_d = about["form_d"]
     lines = [
         "EDGAR Graph open data",
         "",
         f"Built:         {about['generated']}",
-        f"Loaded period: {', '.join(about['quarters'])}, "
-        f"filed {about['first_filed']} to {about['last_filed']}",
-        "Source:        SEC insider transactions data sets (Forms 3, 4 and 5)",
+        f"Loaded period: {_period(about)}",
+        *([f"Form D period: {_period(form_d)}"] if form_d else []),
+        f"Source:        {about['sources'][0]}",
+        *(f"               {source}" for source in about["sources"][1:]),
         f"License:       {about['license']}",
         "",
         "The SQLite file and the CSV files (UTF-8) hold the same tables. A blank CSV field means",

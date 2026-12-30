@@ -34,6 +34,7 @@ KNOWN_FOLDERS = (
     "https://www.sec.gov/files/datastandardsinnovation/data/form-d-data-sets/",
     "https://www.sec.gov/files/structureddata/data/form-d-data-sets/",
 )
+DATASET = sec.Dataset(DATASET_PAGE, KNOWN_FOLDERS, "d", "Form D data")
 FIRST_QUARTER = "2008q1"
 OFFERINGS_PER_ENTITY = 100
 
@@ -152,57 +153,19 @@ def parse_quarter(text: str) -> str:
 
 
 def zip_name(quarter: str) -> str:
-    return f"{quarter}_d.zip"
-
-
-def candidate_urls(client: sec.SecClient, quarter: str) -> list[str]:
-    """The link on the SEC's page first (some files are named like 2009q1_d_0.zip)."""
-    try:
-        page = client.get(DATASET_PAGE).decode("utf-8", errors="replace")
-    except sec.NotFound:
-        page = ""
-    urls = []
-    link = re.search(rf'href="([^"]*/{re.escape(quarter)}_d(?:_\d+)?\.zip)"', page, re.IGNORECASE)
-    if link:
-        found = link.group(1)
-        urls.append(found if found.startswith("http") else "https://www.sec.gov" + found)
-    urls += [folder + zip_name(quarter) for folder in KNOWN_FOLDERS]
-    return list(dict.fromkeys(urls))
+    return f"{quarter}_{DATASET.suffix}.zip"
 
 
 def download_quarter(client: sec.SecClient, quarter: str, dest_dir: Path) -> Path:
-    """Download one quarter's zip into dest_dir. Later calls reuse the file."""
-    dest = dest_dir / zip_name(quarter)
-    if dest.exists():
-        return dest
-    for url in candidate_urls(client, quarter):
-        try:
-            body = client.get(url)
-        except sec.NotFound:
-            continue
-        if not body.startswith(b"PK"):
-            raise sec.SecError(f"sec.gov sent something other than a zip file for {url}")
-        dest_dir.mkdir(parents=True, exist_ok=True)
-        partial = dest.with_suffix(".part")
-        partial.write_bytes(body)
-        partial.replace(dest)
-        return dest
-    raise sec.SecError(
-        f"The SEC hasn't published Form D data for {quarter} yet. "
-        f"Published quarters are listed at {DATASET_PAGE}"
-    )
+    return sec.download_quarter(client, quarter, dest_dir, DATASET)
 
 
 # ---------- load ----------
 
 
-def quarter_label(path: Path) -> str:
-    return load.quarter_label(path)
-
-
 def load_quarter(conn: sqlite3.Connection, path: Path, quarter: str | None = None) -> LoadResult:
     """Load or reload one quarter's zip. Either all of it lands, or none of it does."""
-    quarter = quarter or quarter_label(path)
+    quarter = quarter or load.quarter_label(path)
     try:
         archive = zipfile.ZipFile(path)
     except zipfile.BadZipFile as err:
@@ -233,7 +196,7 @@ def load_quarter(conn: sqlite3.Connection, path: Path, quarter: str | None = Non
             people,
         )
         _group_offerings(conn)
-        conn.execute(store.DELETE_ORPHAN_ENTITIES)
+        store.delete_orphans(conn)
         conn.execute(
             "INSERT OR REPLACE INTO formd_load (quarter, source, loaded_at, notices)"
             " VALUES (?, ?, ?, ?)",

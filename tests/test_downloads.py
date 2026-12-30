@@ -5,9 +5,24 @@ from contextlib import closing
 
 import pytest
 from conftest import SECRET_ADDRESS
+from test_companies import write_submissions
+from test_formd import SECRETS, STARTUP, acc, notice, write
 
-from edgar_graph import downloads
+from edgar_graph import companies, downloads, formd
 from edgar_graph.cli import main
+
+
+@pytest.fixture
+def full(db, tmp_path):
+    """The graph with its optional sources loaded too: Form D notices and company details."""
+    noted = ("Pat", "", "Unlisted", "Promoter", "", "PRIVATE NOTE")
+    amended = {"PREVIOUSACCESSIONNUMBER": acc(1), "TOTALAMOUNTSOLD": "9"}
+    path = tmp_path / "2026q2_d.zip"
+    formd.load_quarter(
+        db, write(path, notice(1, people=[noted]), notice(2, "10-AUG-26", "D/A", **amended))
+    )
+    companies.load_companies(db, write_submissions(tmp_path / "submissions.zip"))
+    return db
 
 
 def manifest(site):
@@ -19,8 +34,8 @@ def schema(conn):
     return {t: [r[1] for r in conn.execute(f"PRAGMA table_info({t})")] for t in names}
 
 
-def test_sqlite_and_csv_hold_exactly_the_listed_tables_and_columns(db, tmp_path):
-    result = downloads.write_downloads(db, tmp_path)
+def test_sqlite_and_csv_hold_exactly_the_listed_tables_and_columns(full, tmp_path):
+    result = downloads.write_downloads(full, tmp_path)
     info = manifest(tmp_path)
     folder = tmp_path / "downloads"
     listed = {table.name: list(table.columns) for table in downloads.PUBLISHED}
@@ -35,7 +50,7 @@ def test_sqlite_and_csv_hold_exactly_the_listed_tables_and_columns(db, tmp_path)
                 header, *lines = csv.reader(file)
             assert header == listed[table["name"]]
             assert lines == [["" if v is None else str(v) for v in row] for row in rows]
-            source = db.execute(f"SELECT COUNT(*) FROM {table['name']}").fetchone()[0]
+            source = full.execute(f"SELECT COUNT(*) FROM {table['name']}").fetchone()[0]
             assert len(rows) == table["rows"] == source > 0
 
 
@@ -100,20 +115,49 @@ def test_mistakes_in_the_allow_list_are_reported(db, table, message):
         downloads.check_tables(db, (table,))
 
 
-def test_readme_and_manifest_state_columns_period_limits_and_license(db, tmp_path):
-    downloads.write_downloads(db, tmp_path)
+def test_readme_and_manifest_state_columns_period_limits_and_license(full, tmp_path):
+    downloads.write_downloads(full, tmp_path)
     info = manifest(tmp_path)
     readme = (tmp_path / "downloads" / info["readme"]["name"]).read_text(encoding="utf-8")
 
     assert info["quarters"] == ["2026q3"]
     assert "2026q3, filed 2026-08-05 to 2026-09-02" in readme
     assert "No license stated yet" in readme and info["license"] in readme
-    for limit in downloads.LIMITS:
+    assert info["form_d"]["quarters"] == ["2026q2"]
+    assert "Form D period: 2026q2, filed 2026-08-05 to 2026-08-10" in readme
+    assert len(info["sources"]) == 3 and all(source in readme for source in info["sources"])
+    for limit in (*downloads.LIMITS, *downloads.FORM_D_LIMITS, *downloads.DETAIL_LIMITS):
         assert limit in readme and limit in info["limits"]
     for table, listed in zip(downloads.PUBLISHED, info["tables"], strict=True):
         assert listed["columns"] == table.columns
         for column, meaning in table.columns.items():
             assert column in readme and meaning in readme
+
+
+def test_optional_sources_are_not_mentioned_until_loaded(db, tmp_path):
+    downloads.write_downloads(db, tmp_path)
+    info = manifest(tmp_path)
+    assert [table["name"] for table in info["tables"]] == [
+        "entity",
+        "filing",
+        "role",
+        "txn",
+        "link",
+    ]
+    assert info["form_d"] is None and len(info["sources"]) == 1
+    readme = (tmp_path / "downloads" / info["readme"]["name"]).read_text(encoding="utf-8")
+    assert "Form D" not in readme.replace(downloads.ENTITY.columns["kind"], "")
+
+
+def test_people_named_on_form_d_notices_are_never_published(full, tmp_path):
+    downloads.write_downloads(full, tmp_path)
+    files = [path.read_bytes() for path in (tmp_path / "downloads").iterdir()]
+    assert any(str(STARTUP).encode() in data for data in files)
+    for private in ("Unlisted", "PRIVATE NOTE", "formd_person", *SECRETS):
+        assert not any(private.encode() in data for data in files), private
+    people = downloads.Table("formd_person", "People.", {"accession": "Notice."})
+    with pytest.raises(downloads.DownloadError, match="must not be published"):
+        downloads.check_tables(full, (people,))
 
 
 def test_rebuilding_replaces_todays_files_and_keeps_earlier_ones(db, tmp_path):

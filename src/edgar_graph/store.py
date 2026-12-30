@@ -180,12 +180,14 @@ LOG_LOAD = """
 INSERT OR REPLACE INTO load_log (quarter, source, loaded_at, filings, owners, transactions)
 VALUES (?, ?, ?, ?, ?, ?)
 """
-# After a reload: drop entities that no loaded filing of any kind mentions any more.
-DELETE_ORPHAN_ENTITIES = """
+# Every table whose rows bring entities into the graph. Add any new one here.
+_ORPHANS = """
 DELETE FROM entity WHERE cik NOT IN (SELECT issuer_cik FROM filing)
     AND cik NOT IN (SELECT owner_cik FROM role)
     AND cik NOT IN (SELECT cik FROM formd_issuer)
 """
+# These only describe entities that are already there, so their rows go when the entity does.
+_DETAIL_TABLES = ("company_detail", "company_listing", "former_name")
 _REBUILD_LINKS = """
 INSERT INTO link (owner_cik, issuer_cik, director, officer, ten_pct, other, title,
                   first_filed, last_filed, filings)
@@ -344,6 +346,13 @@ def rebuild_links(conn: sqlite3.Connection) -> None:
     """Roll per-filing roles up into one link per owner and company (call inside a load)."""
     conn.execute("DELETE FROM link")
     conn.execute(_REBUILD_LINKS)
+
+
+def delete_orphans(conn: sqlite3.Connection) -> None:
+    """Drop entities that no loaded filing of any kind mentions any more (call inside a load)."""
+    conn.execute(_ORPHANS)
+    for table in _DETAIL_TABLES:
+        conn.execute(f"DELETE FROM {table} WHERE cik NOT IN (SELECT cik FROM entity)")
 
 
 def is_empty(conn: sqlite3.Connection) -> bool:

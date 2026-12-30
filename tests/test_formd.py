@@ -254,6 +254,18 @@ def test_reloads_of_either_source_keep_the_others_entities(db, dataset, tmp_path
     assert store.get_entity(db, JANE) and store.get_entity(db, FUND_ONE)
 
 
+def test_details_of_an_issuer_go_when_the_issuer_does(db, tmp_path):
+    path = tmp_path / "2026q3_d.zip"
+    formd.load_quarter(db, write(path, notice(1)))
+    for cik in (STARTUP, ACME):
+        db.execute("INSERT INTO company_detail VALUES (?, '7372', 'Software')", (cik,))
+        db.execute("INSERT INTO company_listing VALUES (?, 'WDGT', NULL)", (cik,))
+        db.execute("INSERT INTO former_name VALUES (?, 'Old Name', NULL, NULL)", (cik,))
+    formd.load_quarter(db, write(path, notice(5, issuers=((FUND_ONE, "Example Fund I, LP"),))))
+    for table in ("company_detail", "company_listing", "former_name"):
+        assert [row[0] for row in db.execute(f"SELECT cik FROM {table}")] == [ACME]
+
+
 def test_pooled_funds_are_organizations_and_co_issuers_share_the_offering(conn, load_notices):
     load_notices(
         notice(

@@ -8,6 +8,7 @@ import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, BinaryIO
 
@@ -19,6 +20,19 @@ KNOWN_FOLDERS = (
     "https://www.sec.gov/files/datastandardsinnovation/data/insider-transactions-data-sets/",
     "https://www.sec.gov/files/structureddata/data/insider-transactions-data-sets/",
 )
+
+
+@dataclass(frozen=True)
+class Dataset:
+    """A family of quarterly zips: the page that lists them, their folders and file names."""
+
+    page: str
+    folders: tuple[str, ...]
+    suffix: str
+    label: str
+
+
+INSIDERS = Dataset(DATASET_PAGE, KNOWN_FOLDERS, "form345", "insider data")
 SUBMISSIONS_URL = "https://www.sec.gov/Archives/edgar/daily-index/bulkdata/submissions.zip"
 MIN_INTERVAL = 0.15  # seconds between requests: under 7 a second; the SEC allows 10
 
@@ -113,33 +127,35 @@ def _stream(response: Any, sink: BinaryIO, url: str) -> None:
         raise SecError(f"The download of {url} was cut short. Try again")
 
 
-def find_zip_link(html: str, quarter: str) -> str | None:
-    """Pull a quarter's zip link out of the SEC data-set page."""
-    match = re.search(rf'href="([^"]*/{re.escape(quarter)}_form345\.zip)"', html, re.IGNORECASE)
+def find_zip_link(html: str, quarter: str, suffix: str = INSIDERS.suffix) -> str | None:
+    """Pull a quarter's zip link out of an SEC data-set page (a few end in a number: _d_0.zip)."""
+    name = rf"{re.escape(quarter)}_{re.escape(suffix)}(?:_\d+)?\.zip"
+    match = re.search(rf'href="([^"]*/{name})"', html, re.IGNORECASE)
     if not match:
         return None
     link = match.group(1)
     return link if link.startswith("http") else "https://www.sec.gov" + link
 
 
-def candidate_urls(client: SecClient, quarter: str) -> list[str]:
+def candidate_urls(client: SecClient, quarter: str, dataset: Dataset = INSIDERS) -> list[str]:
     try:
-        page = client.get(DATASET_PAGE).decode("utf-8", errors="replace")
+        page = client.get(dataset.page).decode("utf-8", errors="replace")
     except NotFound:
         page = ""
-    found = find_zip_link(page, quarter)
-    urls = ([found] if found else []) + [
-        f"{folder}{quarter}_form345.zip" for folder in KNOWN_FOLDERS
-    ]
+    found = find_zip_link(page, quarter, dataset.suffix)
+    urls = [found] if found else []
+    urls += [f"{folder}{quarter}_{dataset.suffix}.zip" for folder in dataset.folders]
     return list(dict.fromkeys(urls))
 
 
-def download_quarter(client: SecClient, quarter: str, dest_dir: Path) -> Path:
+def download_quarter(
+    client: SecClient, quarter: str, dest_dir: Path, dataset: Dataset = INSIDERS
+) -> Path:
     """Download one quarter's zip into dest_dir. Later calls reuse the file."""
-    dest = dest_dir / f"{quarter}_form345.zip"
+    dest = dest_dir / f"{quarter}_{dataset.suffix}.zip"
     if dest.exists():
         return dest
-    for url in candidate_urls(client, quarter):
+    for url in candidate_urls(client, quarter, dataset):
         try:
             body = client.get(url)
         except NotFound:
@@ -152,7 +168,8 @@ def download_quarter(client: SecClient, quarter: str, dest_dir: Path) -> Path:
         partial.replace(dest)
         return dest
     raise SecError(
-        f"The SEC hasn't published {quarter} yet. Published quarters are listed at {DATASET_PAGE}"
+        f"The SEC hasn't published {quarter} {dataset.label} yet. "
+        f"Published quarters are listed at {dataset.page}"
     )
 
 

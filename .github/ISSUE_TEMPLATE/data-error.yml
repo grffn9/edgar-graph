@@ -19,14 +19,14 @@ body:
     id: filing
     attributes:
       label: SEC filing
-      description: The link in the Source column, or the accession number (such as 0001140361-26-038021). Leave empty if the error isn't about one filing.
+      description: The link to the filing on the page, or the accession number (such as 0001140361-26-038021). Leave empty if the error isn't about one filing.
   - type: dropdown
     id: kind
     attributes:
       label: What kind of error is it?
       options:
-        - A value is different from the filing (date, shares, price, role)
-        - A filing or trade is missing, repeated or on the wrong page
+        - A value is different from the filing (date, shares, price, role, amount raised)
+        - A filing, trade or offering is missing, repeated or on the wrong page
         - A name is shown wrongly, or a person is shown as a fund (or the reverse)
         - Something else
     validations:

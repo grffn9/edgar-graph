@@ -343,7 +343,7 @@
           { class: "muted small" },
           `SEC CIK ${e.cik} · `,
           external(e.edgar, "All of its filings on sec.gov"),
-          e.feed ? [" · ", el("a", { href: e.feed }, "RSS feed of new filings")] : null,
+          e.feed ? [" · ", el("a", { href: e.feed }, "RSS feed of new insider filings")] : null,
         ),
       ),
       companyDetails(e.profile),
@@ -602,6 +602,7 @@
     const size = (bytes) => (bytes < 1e6 ? `${Math.ceil(bytes / 1e3)} KB` : `${(bytes / 1e6).toFixed(1)} MB`);
     const file = ({ name, bytes }, text) =>
       el("a", { href: `downloads/${encodeURIComponent(name)}`, download: true }, `${text} (${size(bytes)})`);
+    const period = (p) => `${p.quarters.join(", ")}, filed ${p.first_filed} to ${p.last_filed}`;
     return el(
       "section",
       { id: "downloads" },
@@ -609,7 +610,8 @@
       el(
         "p",
         {},
-        `Built ${d.generated.slice(0, 10)} from ${d.quarters.join(", ")}, filed ${d.first_filed} to ${d.last_filed}. ${d.license}`,
+        `Built ${d.generated.slice(0, 10)}. Insider filings: ${period(d)}. ` +
+          `${d.form_d ? `Form D notices: ${period(d.form_d)}. ` : ""}${d.license}`,
       ),
       el(
         "ul",
@@ -649,7 +651,8 @@
           "Directors, officers and anyone owning more than 10% of a US public company are its insiders. They must " +
             "tell the SEC when they buy, sell, receive or give away the company's stock, on Forms 3, 4 and 5, which " +
             "the SEC publishes on EDGAR. This site links those filings into one graph: companies, the people and funds " +
-            "who report as their insiders, and what each of them reported.",
+            "who report as their insiders, and what each of them reported." +
+            (meta.formd?.quarters ? " It adds the private fundraises that companies and funds report on Form D." : ""),
         ),
         el("h2", {}, "Where the data comes from"),
         el(
@@ -727,8 +730,11 @@
               "other filers at the same company reported. Trades far outside that range are marked “unusual price” " +
               "everywhere else on the site. Trades at one company with the same date, shares and price are listed once, with every filer, since they are usually one block reported several times.",
           ),
+          meta.formd?.quarters
+            ? li("Form D notices name people without an SEC ID, so those names are plain text on the offering and are not linked to anyone's page.")
+            : null,
           li("Only the loaded quarters are covered. Someone who filed nothing in that period doesn't appear."),
-          li("Filings include street addresses. This site never stores or shows them."),
+          li("The SEC's files include street addresses, and some include phone numbers. This site never stores or shows them."),
           li("Nothing here is investment advice."),
         ),
         correctionsHelp(),

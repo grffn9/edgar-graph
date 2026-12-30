@@ -42,10 +42,19 @@ def load_env_file(path: Path) -> None:
             os.environ.setdefault(key.strip(), value.strip().strip("\"'"))
 
 
+def _add_download_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--data-dir", type=Path, default=DEFAULT_RAW, help="download cache (default: %(default)s)"
+    )
+    parser.add_argument(
+        "--user-agent", help=f"your name and email; overrides ${sec.USER_AGENT_ENV}"
+    )
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="edgar-graph",
-        description="Build a public knowledge graph from SEC insider filings (Forms 3, 4, 5).",
+        description="Build a public knowledge graph from SEC Forms 3, 4, 5 and D.",
     )
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     parser.add_argument(
@@ -59,23 +68,13 @@ def build_parser() -> argparse.ArgumentParser:
     ingest = sub.add_parser("ingest", help="download and load quarterly SEC insider data sets")
     ingest.add_argument("quarters", nargs="*", help="quarters such as 2026q3")
     ingest.add_argument("--file", type=Path, help="load a data-set zip you already have")
-    ingest.add_argument(
-        "--data-dir", type=Path, default=DEFAULT_RAW, help="download cache (default: %(default)s)"
-    )
-    ingest.add_argument(
-        "--user-agent", help=f"your name and email; overrides ${sec.USER_AGENT_ENV}"
-    )
+    _add_download_options(ingest)
     ingest.set_defaults(handler=cmd_ingest)
 
     ingest_d = sub.add_parser("ingest-formd", help="load quarterly Form D (private offering) data")
     ingest_d.add_argument("quarters", nargs="*", help="quarters such as 2026q3")
     ingest_d.add_argument("--file", type=Path, help="load a data-set zip you already have")
-    ingest_d.add_argument(
-        "--data-dir", type=Path, default=DEFAULT_RAW, help="download cache (default: %(default)s)"
-    )
-    ingest_d.add_argument(
-        "--user-agent", help=f"your name and email; overrides ${sec.USER_AGENT_ENV}"
-    )
+    _add_download_options(ingest_d)
     ingest_d.set_defaults(handler=cmd_ingest_formd)
 
     details = sub.add_parser(
@@ -83,12 +82,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     details.add_argument("--file", type=Path, help="load a submissions.zip you already have")
     details.add_argument("--refresh", action="store_true", help="download it again (over 1 GB)")
-    details.add_argument(
-        "--data-dir", type=Path, default=DEFAULT_RAW, help="download cache (default: %(default)s)"
-    )
-    details.add_argument(
-        "--user-agent", help=f"your name and email; overrides ${sec.USER_AGENT_ENV}"
-    )
+    _add_download_options(details)
     details.set_defaults(handler=cmd_companies)
 
     sub.add_parser("stats", help="what's loaded").set_defaults(handler=cmd_stats)
@@ -110,7 +104,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--feeds",
         type=int,
         help="most RSS feeds to write, one file each, for the entities with the most recent "
-        f"filings (default: {rss.DEFAULT_FEEDS}; needs --site-url)",
+        f"insider filings (default: {rss.DEFAULT_FEEDS}; needs --site-url)",
     )
     exp.set_defaults(handler=cmd_export)
 
