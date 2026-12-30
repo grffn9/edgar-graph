@@ -96,6 +96,12 @@
     window.scrollTo(0, 0);
   }
 
+  // Points the page head at the entity's RSS feed, so browsers and readers can find it.
+  function setFeedLink(path, title) {
+    document.head.querySelector('link[rel="alternate"][type="application/rss+xml"]')?.remove();
+    if (path) document.head.append(el("link", { rel: "alternate", type: "application/rss+xml", title, href: path }));
+  }
+
   // ---------- transactions ----------
 
   function codeCell(t) {
@@ -309,6 +315,7 @@
   async function renderEntity(cik) {
     const e = await getJSON(`data/e/${cik}.json`);
     document.title = `${e.display} · EDGAR Graph`;
+    setFeedLink(e.feed, `${e.display}: insider filings`);
     const insiders = e.links.filter((l) => l.dir === "insider");
     const insiderOf = e.links.filter((l) => l.dir === "insider_of");
     const cols = [
@@ -331,8 +338,15 @@
         el("h1", {}, e.display, e.ticker ? el("span", { class: "tick big" }, e.ticker) : null),
         e.name !== e.display ? el("p", { class: "muted" }, `Name as filed: ${e.name}`) : null,
         el("p", { class: "summary" }, summary(e, insiders, insiderOf)),
-        el("p", { class: "muted small" }, `SEC CIK ${e.cik} · `, external(e.edgar, "All of its filings on sec.gov")),
+        el(
+          "p",
+          { class: "muted small" },
+          `SEC CIK ${e.cik} · `,
+          external(e.edgar, "All of its filings on sec.gov"),
+          e.feed ? [" · ", el("a", { href: e.feed }, "RSS feed of new insider filings")] : null,
+        ),
       ),
+      companyDetails(e.profile),
       connections(e),
       insiders.length
         ? section(
@@ -348,6 +362,7 @@
             linkTable(insiderOf),
           )
         : null,
+      offeringSection(e),
       section(
         "Transactions",
         e.tx_total > e.tx.length ? `The latest ${fmtCount.format(e.tx.length)} of ${fmtCount.format(e.tx_total)}.` : null,
@@ -355,6 +370,89 @@
           ? tradeTable(e.tx, cols)
           : el("p", { class: "muted" }, "No transactions in the loaded filings. A Form 3 lists holdings only."),
       ),
+    );
+  }
+
+  // ---------- facts in a two-column table ----------
+
+  function factRow(label, ...value) {
+    return el("tr", {}, el("th", { scope: "row" }, label), el("td", {}, value));
+  }
+
+  function factTable(...rows) {
+    return el("div", { class: "table-wrap facts" }, el("table", {}, el("tbody", {}, rows)));
+  }
+
+  // ---------- company details (from the SEC's submissions file) ----------
+
+  function companyDetails(profile) {
+    if (!profile) return null;
+    const { sic, industry, listings, former } = profile;
+    const listed = listings.map(([ticker, exchange]) => (exchange ? `${ticker} (${exchange})` : ticker));
+    const rows = [
+      industry || sic ? factRow("Industry", industry || "Not described", sic ? ` (SIC code ${sic})` : null) : null,
+      listed.length ? factRow("Listed as", listed.join(", ")) : null,
+      former.length
+        ? factRow(
+            former.length > 1 ? "Former names" : "Former name",
+            former.map(([name, first, last]) =>
+              el("div", {}, name, el("span", { class: "muted small" }, ` ${first || "?"} to ${last || "?"}`)),
+            ),
+          )
+        : null,
+    ].filter(Boolean);
+    if (!rows.length) return null;
+    return section(
+      "Company details",
+      "From the SEC's own record of the company, not from insider filings. Dates are the ones the SEC gives for each name.",
+      factTable(rows),
+    );
+  }
+
+  // ---------- private offerings (Form D) ----------
+
+  function offeringSection(e) {
+    if (!e.offerings) return null;
+    const total = e.offerings_total;
+    const source = (n) => external(n.url, `Form ${n.form}`, `SEC filing ${n.acc}`);
+    const person = ([name, roles, note]) =>
+      el("li", {}, name, el("span", { class: "muted" }, ` — ${[...roles, note].filter(Boolean).join(", ") || "role not given"}`));
+    const card = (o) => {
+      const goal = o.indefinite ? "Indefinite" : o.amount == null ? "Not given" : fmtMoney.format(o.amount);
+      const people = el("ul", { class: "people" }, o.people.map(person));
+      return factTable(
+        factRow("Latest notice", `${o.filed} · `, source(o)),
+        factRow("Amount offered", goal),
+        factRow("Sold so far", o.sold == null ? "Not given" : fmtMoney.format(o.sold)),
+        factRow("First sale", o.first_sale || (o.yet ? "Yet to occur" : "Not given")),
+        o.investors != null ? factRow("Investors so far", fmtCount.format(o.investors)) : null,
+        o.minimum ? factRow("Minimum investment", fmtMoney.format(o.minimum)) : null,
+        o.industry ? factRow("Industry or fund type", o.industry) : null,
+        o.securities.length ? factRow("Securities", o.securities.join(", ")) : null,
+        o.exemptions.length ? factRow("Exemption claimed", o.exemptions.join(", ")) : null,
+        o.with.length ? factRow("Issued with", joined(o.with.map(entityLink))) : null,
+        o.people.length
+          ? factRow(
+              "Related persons",
+              o.people.length > 8
+                ? el("details", {}, el("summary", {}, plural(o.people.length, "name")), people)
+                : people,
+            )
+          : null,
+        o.earlier.length
+          ? factRow("Earlier notices", joined(o.earlier.map((n) => el("span", {}, `${n.filed} · `, source(n)))))
+          : null,
+      );
+    };
+    return section(
+      "Private offerings",
+      "Fundraises reported on Form D, from the latest loaded notice of each. Related persons are the executives, " +
+        "directors and promoters the notice names. The SEC's data gives no ID for them, so they are shown as text " +
+        "and are not matched to anyone else on this site." +
+        (total > e.offerings.length
+          ? ` Showing the latest ${fmtCount.format(e.offerings.length)} of ${fmtCount.format(total)}.`
+          : ""),
+      e.offerings.map(card),
     );
   }
 
@@ -495,10 +593,51 @@
     );
   }
 
+  // ---------- downloads ----------
+
+  // Null when `edgar-graph downloads` hasn't been run for this site.
+  async function downloadsSection() {
+    const d = await getJSON("downloads/index.json").catch(() => null);
+    if (!d) return null;
+    const size = (bytes) => (bytes < 1e6 ? `${Math.ceil(bytes / 1e3)} KB` : `${(bytes / 1e6).toFixed(1)} MB`);
+    const file = ({ name, bytes }, text) =>
+      el("a", { href: `downloads/${encodeURIComponent(name)}`, download: true }, `${text} (${size(bytes)})`);
+    const period = (p) => `${p.quarters.join(", ")}, filed ${p.first_filed} to ${p.last_filed}`;
+    return el(
+      "section",
+      { id: "downloads" },
+      el("h2", {}, "Download the data"),
+      el(
+        "p",
+        {},
+        `Built ${d.generated.slice(0, 10)}. Insider filings: ${period(d)}. ` +
+          `${d.form_d ? `Form D notices: ${period(d.form_d)}. ` : ""}${d.license}`,
+      ),
+      el(
+        "ul",
+        {},
+        el("li", {}, file(d.database, "SQLite, all tables")),
+        el("li", {}, file(d.readme, "README, every column described")),
+      ),
+      d.tables.map((t) =>
+        el(
+          "details",
+          {},
+          el("summary", {}, el("b", {}, t.name), ` · ${plural(t.rows, "row")} · `, file(t.csv, "CSV")),
+          el("p", {}, t.about),
+          el("ul", {}, Object.entries(t.columns).map(([name, text]) => el("li", {}, el("b", {}, name), `: ${text}`))),
+        ),
+      ),
+      el("p", {}, "Known limits of these files:"),
+      el("ul", {}, d.limits.map((limit) => el("li", {}, limit))),
+    );
+  }
+
   // ---------- about ----------
 
   async function renderAbout() {
     const meta = await getJSON("data/meta.json");
+    const downloads = await downloadsSection();
     document.title = "About · EDGAR Graph";
     const li = (...parts) => el("li", {}, ...parts);
     setView(
@@ -512,7 +651,8 @@
           "Directors, officers and anyone owning more than 10% of a US public company are its insiders. They must " +
             "tell the SEC when they buy, sell, receive or give away the company's stock, on Forms 3, 4 and 5, which " +
             "the SEC publishes on EDGAR. This site links those filings into one graph: companies, the people and funds " +
-            "who report as their insiders, and what each of them reported.",
+            "who report as their insiders, and what each of them reported." +
+            (meta.formd?.quarters ? " It adds the private fundraises that companies and funds report on Form D." : ""),
         ),
         el("h2", {}, "Where the data comes from"),
         el(
@@ -526,6 +666,24 @@
           `, which hold every Form 3, 4 and 5 as filed. Loaded here: ${meta.quarters.join(", ")} (filed ` +
             `${meta.first_filed} to ${meta.last_filed}). Each transaction links to its filing on sec.gov.`,
         ),
+        meta.formd?.quarters
+          ? el(
+              "p",
+              {},
+              "Private offerings come from the SEC's ",
+              external("https://www.sec.gov/data-research/sec-markets-data/form-d-data-sets", "Form D data sets"),
+              `. Loaded here: ${meta.formd.quarters.join(", ")} (${plural(meta.formd.notices, "notice")}). An amended ` +
+                "notice is shown in place of the ones it amends, which stay linked under it.",
+            )
+          : null,
+        el(
+          "p",
+          {},
+          "A company's industry, listed tickers and former names, where shown, come from the SEC's nightly bulk file of ",
+          external("https://www.sec.gov/search-filings/edgar-application-programming-interfaces", "company submissions"),
+          ". The industry is the Standard Industrial Classification (SIC) code the SEC lists for the company.",
+        ),
+        downloads,
         el("h2", {}, "Reading the tables"),
         el(
           "ul",
@@ -572,25 +730,79 @@
               "other filers at the same company reported. Trades far outside that range are marked “unusual price” " +
               "everywhere else on the site. Trades at one company with the same date, shares and price are listed once, with every filer, since they are usually one block reported several times.",
           ),
+          meta.formd?.quarters
+            ? li("Form D notices name people without an SEC ID, so those names are plain text on the offering and are not linked to anyone's page.")
+            : null,
           li("Only the loaded quarters are covered. Someone who filed nothing in that period doesn't appear."),
-          li("Filings include street addresses. This site never stores or shows them."),
+          li("The SEC's files include street addresses, and some include phone numbers. This site never stores or shows them."),
           li("Nothing here is investment advice."),
         ),
+        correctionsHelp(),
       ),
     );
   }
 
+  // ---------- corrections ----------
+
+  const REPO = "https://github.com/grffn9/edgar-graph";
+
+  // Prefill the page address only on a published (https) site, and only from the site's own
+  // routes, so nothing else in the address bar ends up in a public report.
+  function reportUrl({ protocol, origin, pathname, hash }) {
+    const form = `${REPO}/issues/new?template=data-error.yml`;
+    if (protocol !== "https:") return form;
+    const page = /^#\/(about|e\/\d+)$/.test(hash) ? hash : "#/";
+    return `${form}&page=${encodeURIComponent(origin + pathname + page)}`;
+  }
+
+  function correctionsHelp() {
+    return [
+      el("h2", {}, "Errors and corrections"),
+      el(
+        "p",
+        {},
+        "Use “Report an error” at the bottom of any page. Reports are public and need a GitHub account, so leave out " +
+          "private details such as home addresses, phone numbers and email addresses.",
+      ),
+      el(
+        "ul",
+        {},
+        el(
+          "li",
+          {},
+          "Can be fixed here: values read wrongly from a filing, filings or trades that are missing, repeated or " +
+            "matched to the wrong page, and names generated wrongly.",
+        ),
+        el(
+          "li",
+          {},
+          "Needs an amended SEC filing: anything the filing itself says. Only the person or company that filed it can " +
+            "correct it, by filing an amendment with the SEC.",
+        ),
+      ),
+      el("p", {}, "Fixes to published data are listed in the ", external(`${REPO}/blob/main/CORRECTIONS.md`, "corrections log"), "."),
+    ];
+  }
+
   // ---------- search ----------
+
+  const words = (text) => text.toLowerCase().split(/[^\p{L}\p{N}.&'-]+/u).filter(Boolean);
+  const matches = (terms, list) => terms.every((t) => list.some((w) => w.startsWith(t)));
 
   async function loadIndex() {
     if (!index) {
-      const rows = await getJSON("data/search.json");
+      const [rows, renamed] = await Promise.all([
+        getJSON("data/search.json"),
+        getJSON("data/former.json").catch(() => []), // without it, current names still work
+      ]);
+      const former = new Map(renamed.map(([cik, ...names]) => [cik, names.map((name) => ({ name, words: words(name) }))]));
       index = rows.map(([cik, display, kind, ticker]) => ({
         cik,
         display,
         kind,
         ticker,
-        words: `${display} ${ticker || ""}`.toLowerCase().split(/[^\p{L}\p{N}.&'-]+/u).filter(Boolean),
+        words: words(`${display} ${ticker || ""}`),
+        former: former.get(cik) || [],
       }));
     }
     return index;
@@ -611,7 +823,14 @@
     const rest = [];
     for (const x of list) {
       if (rest.length >= 12) break;
-      if (!exact.includes(x) && terms.every((t) => x.words.some((w) => w.startsWith(t)))) rest.push(x);
+      if (!exact.includes(x) && matches(terms, x.words)) rest.push(x);
+    }
+    // Companies that match only by a former name come after those that match by a current one.
+    for (const x of list) {
+      if (rest.length >= 12) break;
+      if (exact.includes(x) || rest.includes(x)) continue;
+      const was = x.former.find((f) => matches(terms, f.words));
+      if (was) rest.push({ ...x, was: was.name });
     }
     shown = [...exact, ...rest].slice(0, 12);
     active = shown.length ? 0 : -1;
@@ -634,6 +853,7 @@
             },
             el("span", { class: "r-name" }, x.display),
             x.ticker ? el("span", { class: "tick" }, x.ticker) : null,
+            x.was ? el("span", { class: "r-was" }, `formerly ${x.was}`) : null,
             el("span", { class: "r-kind" }, KIND[x.kind] || x.kind),
           ),
         )
@@ -679,6 +899,8 @@
   async function route() {
     const hash = location.hash || "#/";
     const match = hash.match(/^#\/e\/(\d+)$/);
+    setFeedLink(null);
+    document.getElementById("report-link").href = reportUrl(location);
     try {
       if (match) await renderEntity(Number(match[1]));
       else if (hash === "#/about") await renderAbout();

@@ -9,7 +9,7 @@ from importlib.resources import files
 from pathlib import Path
 from typing import Any
 
-from edgar_graph import codes, store
+from edgar_graph import codes, companies, formd, rss, store
 
 APP_FILES = ("index.html", "app.js", "style.css")
 TRADES_PER_ENTITY = 300
@@ -22,6 +22,7 @@ class ExportResult:
     entities: int
     files: int
     bytes: int
+    feeds: int = 0
 
 
 def ref(entity: store.Entity) -> list[Any]:
@@ -79,6 +80,7 @@ def entity_json(
         "kind": entity.kind,
         "ticker": entity.ticker,
         "edgar": entity.edgar_url,
+        "profile": companies.profile_json(conn, entity),
         "links": [link_json(link) for link in links],
         "tx": [trade_json(trade, check) for trade in trades],
         "tx_total": total,
@@ -89,6 +91,7 @@ def entity_json(
             "edges": [list(edge) for edge in hood.edges],
             "left_out": hood.left_out,
         },
+        **formd.page_json(conn, entity.cik),
     }
 
 
@@ -110,8 +113,15 @@ def export_site(
     conn: sqlite3.Connection,
     out_dir: Path,
     progress: Callable[[int, int], None] | None = None,
+    site_url: str | None = None,
+    max_feeds: int = rss.DEFAULT_FEEDS,
 ) -> ExportResult:
-    """Write index.html, app.js, style.css and data/ (meta, search index, feed, entities)."""
+    """Write index.html, app.js, style.css and data/ (meta, search index, feed, entities).
+
+    With `site_url`, the site's public address, also write RSS feeds for at most `max_feeds`
+    entities.
+    """
+    base = rss.site_base(site_url) if site_url is not None else None
     out_dir = Path(out_dir)
     data_dir = out_dir / "data"
     (data_dir / "e").mkdir(parents=True, exist_ok=True)
@@ -121,7 +131,8 @@ def export_site(
         writer.raw(out_dir / name, (app / name).read_bytes())
 
     generated = datetime.now(UTC).isoformat(timespec="seconds")
-    writer.json(data_dir / "meta.json", {"generated": generated, **store.stats(conn)})
+    meta = {"generated": generated, **store.stats(conn), "formd": formd.stats(conn)}
+    writer.json(data_dir / "meta.json", meta)
     writer.json(data_dir / "codes.json", codes.as_json())
 
     entities = store.all_entities(conn)
@@ -130,6 +141,7 @@ def export_site(
     index = [[*ref(e), activity.get(e.cik, 0)] for e in entities]
     index.sort(key=lambda row: (-row[4], row[1]))  # busiest first, so search shows them first
     writer.json(data_dir / "search.json", index)
+    writer.json(data_dir / "former.json", companies.former_index(conn))
     writer.json(
         data_dir / "feed.json",
         {
@@ -145,8 +157,12 @@ def export_site(
             ],
         },
     )
+    feeds = rss.write_feeds(conn, out_dir, base, max_feeds, check, writer.raw)
     for done, entity in enumerate(entities, start=1):
-        writer.json(data_dir / "e" / f"{entity.cik}.json", entity_json(conn, entity, check))
+        content = entity_json(conn, entity, check)
+        if entity.cik in feeds:
+            content["feed"] = rss.path_of(entity.cik)
+        writer.json(data_dir / "e" / f"{entity.cik}.json", content)
         if progress and (done % 5000 == 0 or done == len(entities)):
             progress(done, len(entities))
     # A re-export must not leave pages for entities that are no longer in the graph.
@@ -154,4 +170,4 @@ def export_site(
     for page in (data_dir / "e").glob("*.json"):
         if page.stem.isdigit() and page.name not in current:
             page.unlink()
-    return ExportResult(out_dir, len(entities), writer.files, writer.bytes)
+    return ExportResult(out_dir, len(entities), writer.files, writer.bytes, len(feeds))
